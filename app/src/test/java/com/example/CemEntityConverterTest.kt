@@ -245,10 +245,12 @@ class CemEntityConverterTest {
         )
         assertTrue(ok.toString(), ok.isEmpty())
 
-        val broken = entityJson.replace(
-            "textures/entity/creeper/creeper",
-            "textures/entity/creeper/nao_existe",
-        )
+        val brokenJson = JSONObject(entityJson)
+        brokenJson.getJSONObject("minecraft:client_entity")
+            .getJSONObject("description")
+            .getJSONObject("textures")
+            .put("default", "textures/entity/creeper/nao_existe")
+        val broken = brokenJson.toString()
         val warnings = CemEntityConverter.validateClientEntityReferences(
             entityJsonText = broken,
             generatedFiles = emptyList(),
