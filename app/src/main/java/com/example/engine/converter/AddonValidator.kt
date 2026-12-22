@@ -70,7 +70,7 @@ object AddonValidator {
                 var rpLinked = false
                 for (i in 0 until deps.length()) {
                     val dep = deps.optJSONObject(i) ?: continue
-                    if (dep.optString("uuid") == rpHeaderUuid && rpHeaderUuid != null) {
+                    if (rpHeaderUuid != null && dep.optString("uuid") == rpHeaderUuid) {
                         rpLinked = true
                     }
                 }
@@ -175,8 +175,83 @@ object AddonValidator {
                         )
                     )
                 }
+                val perms = root.optJSONArray("permutations")
+                if (perms != null) {
+                    for (i in 0 until perms.length()) {
+                        val pGeo = perms.optJSONObject(i)?.optJSONObject("components")?.optString("minecraft:geometry").orEmpty()
+                        if (pGeo.isNotBlank() && !pGeo.startsWith("minecraft:") && pGeo !in declaredGeos) {
+                            issues.add(
+                                ValidationIssue(
+                                    ValidationSeverity.ERROR,
+                                    "BP/blocks/${blockFile.name}",
+                                    "Permutação",
+                                    "Geometria '$pGeo' na permutação $i não encontrada em RP/models/.",
+                                )
+                            )
+                        }
+                    }
+                }
             }
         }
+
+        // 6. Validate BP .mcstructure binary headers
+        bpDir?.let { File(it, "structures") }?.walkTopDown()
+            ?.filter { it.isFile && it.extension.equals("mcstructure", true) }
+            ?.forEach { structFile ->
+                checkedFiles++
+                val bytes = structFile.readBytes()
+                val textProbe = String(bytes, Charsets.ISO_8859_1)
+                if (bytes.size < 24 || bytes[0] != 0x0A.toByte() || "block_palette" !in textProbe) {
+                    issues.add(
+                        ValidationIssue(
+                            ValidationSeverity.ERROR,
+                            "BP/${structFile.relativeTo(bpDir).path}",
+                            "Estrutura",
+                            "Arquivo .mcstructure inválido ou sem cabeçalho NBT Little-Endian esperado.",
+                        )
+                    )
+                }
+            }
+
+        // 7. Validate BP spawn_rules
+        bpDir?.let { File(it, "spawn_rules") }?.listFiles()
+            ?.filter { it.isFile && it.extension.equals("json", true) }
+            ?.forEach { ruleFile ->
+                runCatching {
+                    val sr = JSONObject(ruleFile.readText()).optJSONObject("minecraft:spawn_rules")
+                    val id = sr?.optJSONObject("description")?.optString("identifier").orEmpty()
+                    if (!IDENTIFIER_REGEX.matches(id)) {
+                        issues.add(
+                            ValidationIssue(
+                                ValidationSeverity.WARNING,
+                                "BP/spawn_rules/${ruleFile.name}",
+                                "Spawn Rules",
+                                "Identificador inválido em spawn_rules: '$id'",
+                            )
+                        )
+                    }
+                }
+            }
+
+        // 8. Validate RP attachables
+        File(rpDir, "attachables").listFiles()
+            ?.filter { it.isFile && it.extension.equals("json", true) }
+            ?.forEach { attFile ->
+                runCatching {
+                    val att = JSONObject(attFile.readText()).optJSONObject("minecraft:attachable")
+                    val id = att?.optJSONObject("description")?.optString("identifier").orEmpty()
+                    if (!IDENTIFIER_REGEX.matches(id)) {
+                        issues.add(
+                            ValidationIssue(
+                                ValidationSeverity.ERROR,
+                                "RP/attachables/${attFile.name}",
+                                "Attachable",
+                                "Identificador de attachable inválido: '$id'",
+                            )
+                        )
+                    }
+                }
+            }
 
         val hasErrors = issues.any { it.severity == ValidationSeverity.ERROR }
         return ValidationReport(

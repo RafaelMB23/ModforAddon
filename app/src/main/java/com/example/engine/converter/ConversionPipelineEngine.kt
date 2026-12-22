@@ -190,17 +190,20 @@ class ConversionPipelineEngine(
         for (feature in report.features) {
             val succeeded = when (feature.category) {
                 FeatureCategory.TEXTURE -> rpOutput.blockTextureKeys.isNotEmpty() || rpOutput.itemTextureKeys.isNotEmpty() || report.assetCatalog.textures.isNotEmpty()
-                FeatureCategory.MODEL_3D -> report.assetCatalog.models.isNotEmpty()
+                FeatureCategory.MODEL_3D -> report.assetCatalog.models.isNotEmpty() || rpOutput.geckoEntityModels.isNotEmpty() || report.assetCatalog.geoModels.isNotEmpty()
                 FeatureCategory.SOUND -> report.assetCatalog.sounds.isNotEmpty()
                 FeatureCategory.LANGUAGE -> true
                 FeatureCategory.RECIPE -> bpOutput.convertedRecipesCount > 0 || report.assetCatalog.recipes.isEmpty()
                 FeatureCategory.LOOT_TABLE -> bpOutput.convertedLootCount > 0
-                FeatureCategory.ITEM, FeatureCategory.TOOL_WEAPON, FeatureCategory.ARMOR -> bpOutput.convertedItemsCount > 0
+                FeatureCategory.ITEM, FeatureCategory.TOOL_WEAPON -> bpOutput.convertedItemsCount > 0
+                FeatureCategory.ARMOR -> bpOutput.convertedItemsCount > 0 || rpOutput.attachablesCount > 0
                 FeatureCategory.BLOCK -> bpOutput.convertedBlocksCount > 0
                 FeatureCategory.CROP_FARMING -> bpOutput.convertedBlocksCount > 0 && bpOutput.scriptGenerated
                 FeatureCategory.ENTITY_MOB -> bpOutput.convertedEntitiesCount > 0 || rpOutput.cemConvertedEntities.isNotEmpty()
-                FeatureCategory.EFFECT_ABILITY, FeatureCategory.MACHINE_MECHANISM, FeatureCategory.MINING_SYSTEM -> bpOutput.scriptGenerated
-                FeatureCategory.STRUCTURE, FeatureCategory.GUI_RENDERING, FeatureCategory.NETWORKING_MIXIN -> {
+                FeatureCategory.EFFECT_ABILITY -> bpOutput.scriptGenerated || bpOutput.convertedFunctionsCount > 0
+                FeatureCategory.MACHINE_MECHANISM, FeatureCategory.MINING_SYSTEM -> bpOutput.scriptGenerated
+                FeatureCategory.STRUCTURE -> bpOutput.convertedStructuresCount > 0 || (feature.status != ConvertibilityStatus.INCOMPATIBLE && bpOutput.scriptGenerated)
+                FeatureCategory.GUI_RENDERING, FeatureCategory.NETWORKING_MIXIN -> {
                     feature.status != ConvertibilityStatus.INCOMPATIBLE && bpOutput.scriptGenerated
                 }
             }

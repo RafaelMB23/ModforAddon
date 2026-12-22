@@ -16,6 +16,11 @@ data class ResourcePackOutput(
     val itemTextureKeys: Map<String, String>,
     val customBlockGeometries: Map<String, String>,
     val generatedFiles: List<String>,
+    val blockMaterialTextures: Map<String, Map<String, String>> = emptyMap(),
+    val blockRenderMethods: Map<String, String> = emptyMap(),
+    val itemResolvedTexKeys: Map<String, String> = emptyMap(),
+    val geckoEntityModels: Map<String, String> = emptyMap(),
+    val attachablesCount: Int = 0,
     /** Vanilla entities whose CEM/EMF model+animations were converted. */
     val cemConvertedEntities: List<String> = emptyList(),
     /** CEM models present in the source pack (.jem count). */
@@ -52,6 +57,10 @@ class ResourcePackGenerator {
         val blockTextureKeys = mutableMapOf<String, String>()
         val itemTextureKeys = mutableMapOf<String, String>()
         val customGeometries = mutableMapOf<String, String>()
+        val blockMaterialTextures = mutableMapOf<String, Map<String, String>>()
+        val blockRenderMethods = mutableMapOf<String, String>()
+        val itemResolvedTexKeys = mutableMapOf<String, String>()
+        val armorTexturesCopied = mutableListOf<String>()
 
         // 1. manifest.json
         val manifest = JSONObject().apply {
@@ -67,7 +76,7 @@ class ResourcePackGenerator {
                 put("type", "resources")
                 put("uuid", moduleUuid)
                 put("version", JSONArray(listOf(1, 0, 0)))
-                put("description", "Texturas, modelos 3D, sons e idiomas convertidos")
+                put("description", "Texturas, modelos 3D, armaduras, sons e idiomas convertidos")
             }))
         }
         writeFile(rpDir, "manifest.json", manifest.toString(2), generatedFiles, onFileProcessed)
@@ -84,7 +93,7 @@ class ResourcePackGenerator {
         generatedFiles.add("pack_icon.png")
         onFileProcessed("RP/pack_icon.png")
 
-        // 3. Textures (blocks, items, armor, entities)
+        // 3. Textures (blocks, items, armor, entities) across all mod namespaces
         for (relTex in report.assetCatalog.textures) {
             currentCoroutineContext().ensureActive()
             val src = File(extractedRoot, relTex)
@@ -118,14 +127,13 @@ class ResourcePackGenerator {
                     onFileProcessed("RP/$destRel")
                 }
                 "/textures/models/armor/" in lower -> {
-                    val destRel = "textures/models/armor/${cleanBase}.png"
+                    val destRel = "textures/models/armor/$cleanBase.png"
                     copyBinary(src, File(rpDir, destRel))
                     generatedFiles.add(destRel)
+                    armorTexturesCopied.add(destRel.removeSuffix(".png"))
                     onFileProcessed("RP/$destRel")
                 }
                 "/textures/entity/" in lower -> {
-                    // Known vanilla entities must land on the vanilla path,
-                    // otherwise Bedrock never reads the texture.
                     val destRel = CemEntityConverter.vanillaEntityTextureDestination(src.name)
                         ?: "textures/entity/$modId/$cleanBase.png"
                     copyBinary(src, File(rpDir, destRel))
@@ -140,23 +148,6 @@ class ResourcePackGenerator {
                 }
             }
         }
-
-        // Write terrain_texture.json and item_texture.json
-        val terrainJson = JSONObject().apply {
-            put("resource_pack_name", modId)
-            put("texture_name", "atlas.terrain")
-            put("padding", 8)
-            put("num_mip_levels", 4)
-            put("texture_data", terrainTextureData)
-        }
-        writeFile(rpDir, "textures/terrain_texture.json", terrainJson.toString(2), generatedFiles, onFileProcessed)
-
-        val itemAtlasJson = JSONObject().apply {
-            put("resource_pack_name", modId)
-            put("texture_name", "atlas.items")
-            put("texture_data", itemTextureData)
-        }
-        writeFile(rpDir, "textures/item_texture.json", itemAtlasJson.toString(2), generatedFiles, onFileProcessed)
 
         // 4. Flipbook textures from .png.mcmeta
         val flipbooks = JSONArray()
@@ -188,39 +179,202 @@ class ResourcePackGenerator {
             writeFile(rpDir, "textures/flipbook_textures.json", flipbooks.toString(2), generatedFiles, onFileProcessed)
         }
 
-        // 5. Convert 3D Java block models to Bedrock .geo.json
+        // 5. Convert 3D Java block models (with full parent inheritance + per-face UV + material instances)
         for (modelRel in report.assetCatalog.models) {
             currentCoroutineContext().ensureActive()
-            if ("/models/block/" !in modelRel.lowercase()) continue
+            val lower = modelRel.lowercase()
             val modelFile = File(extractedRoot, modelRel)
             if (!modelFile.exists()) continue
-            val modelName = BedrockIdentifierUtils.sanitizeItemOrBlockName(modelFile.nameWithoutExtension)
-            val convertedGeo = ModelGeometryConverter.convertJavaModelJson(
-                modId = modId,
-                modelName = modelName,
-                javaModelJsonText = modelFile.readText(),
-            )
-            if (convertedGeo != null) {
-                val destGeo = "models/blocks/$modelName.geo.json"
-                writeFile(rpDir, destGeo, convertedGeo.bedrockGeoJson, generatedFiles, onFileProcessed)
-                customGeometries[modelName] = convertedGeo.geometryIdentifier
+
+            if ("/models/block/" in lower) {
+                val modelName = BedrockIdentifierUtils.sanitizeItemOrBlockName(modelFile.nameWithoutExtension)
+                val convertedGeo = ModelGeometryConverter.resolveAndConvertBlockModel(
+                    extractedRoot = extractedRoot,
+                    primaryModId = modId,
+                    modelFile = modelFile,
+                    knownBlockTexKeys = blockTextureKeys,
+                    knownItemTexKeys = itemTextureKeys,
+                )
+                if (convertedGeo != null) {
+                    if (convertedGeo.bedrockGeoJson.isNotBlank() && convertedGeo.cubeCount > 0) {
+                        val destGeo = "models/blocks/$modelName.geo.json"
+                        writeFile(rpDir, destGeo, convertedGeo.bedrockGeoJson, generatedFiles, onFileProcessed)
+                        customGeometries[modelName] = convertedGeo.geometryIdentifier
+                    }
+                    if (convertedGeo.materialTextures.isNotEmpty()) {
+                        blockMaterialTextures[modelName] = convertedGeo.materialTextures
+                    }
+                    convertedGeo.renderMethod?.let { blockRenderMethods[modelName] = it }
+                }
+            } else if ("/models/item/" in lower) {
+                val itemName = BedrockIdentifierUtils.sanitizeItemOrBlockName(modelFile.nameWithoutExtension)
+                val resolvedTexKey = ModelGeometryConverter.resolveItemModelTextureKey(
+                    extractedRoot = extractedRoot,
+                    primaryModId = modId,
+                    itemModelFile = modelFile,
+                    knownItemTexKeys = itemTextureKeys,
+                    knownBlockTexKeys = blockTextureKeys,
+                )
+                if (resolvedTexKey != null) {
+                    itemResolvedTexKeys[itemName] = resolvedTexKey
+                    if (!itemTextureData.has(resolvedTexKey) && !terrainTextureData.has(resolvedTexKey)) {
+                        // Should exist in either atlas; ensure mapping is consistent
+                        itemTextureKeys.putIfAbsent(itemName, resolvedTexKey)
+                    }
+                }
             }
+        }
+
+        // Write terrain_texture.json and item_texture.json after resolution
+        val terrainJson = JSONObject().apply {
+            put("resource_pack_name", modId)
+            put("texture_name", "atlas.terrain")
+            put("padding", 8)
+            put("num_mip_levels", 4)
+            put("texture_data", terrainTextureData)
+        }
+        writeFile(rpDir, "textures/terrain_texture.json", terrainJson.toString(2), generatedFiles, onFileProcessed)
+
+        val itemAtlasJson = JSONObject().apply {
+            put("resource_pack_name", modId)
+            put("texture_name", "atlas.items")
+            put("texture_data", itemTextureData)
+        }
+        writeFile(rpDir, "textures/item_texture.json", itemAtlasJson.toString(2), generatedFiles, onFileProcessed)
+
+        // 5b. Convert GeckoLib / Blockbench .geo.json & .animation.json files
+        val geckoGeoByBase = mutableMapOf<String, String>()
+        for (geoRel in report.assetCatalog.geoModels) {
+            currentCoroutineContext().ensureActive()
+            val file = File(extractedRoot, geoRel)
+            if (!file.exists()) continue
+            val res = GeckoLibConverter.normalizeGeoJson(modId, file.nameWithoutExtension, file.readText()) ?: continue
+            val destRel = "models/entity/${res.cleanName}.geo.json"
+            writeFile(rpDir, destRel, res.bedrockJson, generatedFiles, onFileProcessed)
+            geckoGeoByBase[res.cleanName] = res.geometryIdentifier
+        }
+
+        val geckoAnimByBase = mutableMapOf<String, GeckoLibConverter.NormalizedAnimResult>()
+        for (animRel in report.assetCatalog.animationFiles) {
+            currentCoroutineContext().ensureActive()
+            val file = File(extractedRoot, animRel)
+            if (!file.exists()) continue
+            val res = GeckoLibConverter.normalizeAnimationJson(modId, file.nameWithoutExtension, file.readText()) ?: continue
+            writeFile(rpDir, "animations/${res.cleanName}.animation.json", res.bedrockJson, generatedFiles, onFileProcessed)
+            if (res.controllerJson != null) {
+                writeFile(
+                    rpDir,
+                    "animation_controllers/${res.cleanName}.animation_controllers.json",
+                    res.controllerJson,
+                    generatedFiles,
+                    onFileProcessed,
+                )
+            }
+            geckoAnimByBase[res.cleanName] = res
         }
 
         // 6. RP/blocks.json for block sound & texture linkage
         val blocksRp = JSONObject().apply {
             put("format_version", JSONArray(listOf(1, 1, 0)))
         }
-        blockTextureKeys.forEach { (blockName, texKey) ->
+        val allBlockNamesForRp = (blockTextureKeys.keys + blockMaterialTextures.keys).distinct()
+        for (blockName in allBlockNamesForRp) {
+            val matMap = blockMaterialTextures[blockName]
+            val texEntry: Any = if (matMap != null && matMap.size > 1 && ("up" in matMap || "north" in matMap)) {
+                JSONObject().apply {
+                    put("up", matMap["up"] ?: matMap["*"] ?: blockTextureKeys[blockName] ?: "stone")
+                    put("down", matMap["down"] ?: matMap["up"] ?: matMap["*"] ?: "stone")
+                    put("north", matMap["north"] ?: matMap["*"] ?: "stone")
+                    put("south", matMap["south"] ?: matMap["*"] ?: "stone")
+                    put("east", matMap["east"] ?: matMap["*"] ?: "stone")
+                    put("west", matMap["west"] ?: matMap["*"] ?: "stone")
+                }
+            } else {
+                blockTextureKeys[blockName] ?: matMap?.get("*") ?: "stone"
+            }
             blocksRp.put(
                 "$modId:$blockName",
                 JSONObject().apply {
-                    put("sound", "stone")
-                    put("textures", texKey)
+                    put("sound", if ("wood" in blockName || "log" in blockName || "plank" in blockName) "wood" else "stone")
+                    put("textures", texEntry)
                 }
             )
         }
         writeFile(rpDir, "blocks.json", blocksRp.toString(2), generatedFiles, onFileProcessed)
+
+        // 6b. Generate Armor Attachables (RP/attachables/*.json)
+        val armorCandidateNames = (
+            report.assetCatalog.models.filter { "/models/item/" in it }.map { File(it).nameWithoutExtension } +
+                itemTextureKeys.keys
+            ).map { BedrockIdentifierUtils.sanitizeItemOrBlockName(it) }
+            .distinct()
+            .filter {
+                it.endsWith("_helmet") || it.endsWith("_chestplate") ||
+                    it.endsWith("_leggings") || it.endsWith("_boots")
+            }
+
+        var attachablesCount = 0
+        for (armorItem in armorCandidateNames) {
+            currentCoroutineContext().ensureActive()
+            val slotSuffix = when {
+                armorItem.endsWith("_helmet") -> "helmet"
+                armorItem.endsWith("_chestplate") -> "chestplate"
+                armorItem.endsWith("_leggings") -> "leggings"
+                else -> "boots"
+            }
+            val materialSetName = armorItem.removeSuffix("_$slotSuffix")
+            val isLeggings = slotSuffix == "leggings"
+            val matchedArmorTex = findArmorLayerTexture(
+                materialName = materialSetName,
+                isLeggings = isLeggings,
+                copiedArmorTextures = armorTexturesCopied,
+            )
+            val parentSetupVar = when (slotSuffix) {
+                "helmet" -> "variable.helmet_layer_visible = 0.0;"
+                "chestplate" -> "variable.chest_layer_visible = 0.0;"
+                "leggings" -> "variable.leg_layer_visible = 0.0;"
+                else -> "variable.boot_layer_visible = 0.0;"
+            }
+            val attachableJson = JSONObject().apply {
+                put("format_version", "1.10.0")
+                put(
+                    "minecraft:attachable",
+                    JSONObject().apply {
+                        put(
+                            "description",
+                            JSONObject().apply {
+                                put("identifier", "$modId:$armorItem")
+                                put(
+                                    "materials",
+                                    JSONObject().apply {
+                                        put("default", "armor")
+                                        put("enchanted", "armor_enchanted")
+                                    }
+                                )
+                                put(
+                                    "textures",
+                                    JSONObject().apply {
+                                        put("default", matchedArmorTex)
+                                        put("enchanted", "textures/misc/enchanted_actor_glint")
+                                    }
+                                )
+                                put(
+                                    "geometry",
+                                    JSONObject().put("default", "geometry.humanoid.armor.$slotSuffix")
+                                )
+                                put(
+                                    "scripts",
+                                    JSONObject().put("parent_setup", parentSetupVar)
+                                )
+                                put("render_controllers", JSONArray().put("controller.render.armor"))
+                            }
+                        )
+                    }
+                )
+            }
+            writeFile(rpDir, "attachables/$armorItem.json", attachableJson.toString(2), generatedFiles, onFileProcessed)
+            attachablesCount++
+        }
 
         // 7. Sounds & sound_definitions.json
         val soundDefs = JSONObject()
@@ -261,7 +415,7 @@ class ResourcePackGenerator {
                 runCatching {
                     val obj = JSONObject(src.readText())
                     obj.keys().forEach { key ->
-                        val convertedKey = convertLangKeyToBedrock(key, modId)
+                        val convertedKey = convertLangKeyToBedrock(key, modId, report.assetCatalog.namespaces)
                         targetMap[convertedKey] = obj.optString(key)
                     }
                 }
@@ -270,7 +424,7 @@ class ResourcePackGenerator {
                     if ('=' in line && !line.trimStart().startsWith("#")) {
                         val k = line.substringBefore('=').trim()
                         val v = line.substringAfter('=').trim()
-                        targetMap[convertLangKeyToBedrock(k, modId)] = v
+                        targetMap[convertLangKeyToBedrock(k, modId, report.assetCatalog.namespaces)] = v
                     }
                 }
             }
@@ -302,11 +456,6 @@ class ResourcePackGenerator {
         val jpmByName = report.assetCatalog.cemModels
             .filter { it.lowercase().endsWith(".jpm") }
             .associateBy { File(it).name.lowercase() }
-        // Classify first: a Fresh Animations pack has ~189 .jem files
-        // but only ~75 adult entities — the rest are baby models, layer
-        // variants and non-entity models. Adults convert first, babies
-        // merge into the adult client_entity (query.is_baby), the rest is
-        // reported by category instead of one "skipped" warning each.
         val jemByName = jemPaths.associateBy {
             CemEntityConverter.entityNameFromJemPath(it)
         }
@@ -381,7 +530,6 @@ class ResourcePackGenerator {
                 rpDir, "entity/$base.entity.json", merged,
                 generatedFiles, onFileProcessed,
             )
-            // Keep the audit pointed at the merged client_entity.
             cemResults.add(result.copy(files = result.files +
                 ("entity/$base.entity.json" to merged)))
             cemConvertedModels++
@@ -407,9 +555,6 @@ class ResourcePackGenerator {
                     coverage.unknown.joinToString(", ") + "."
             )
         }
-        // Final audit: every reference in the generated client_entities
-        // (geometry/animation/controller/render/texture) must resolve to a
-        // file in the pack or a known vanilla Bedrock texture.
         if (cemResults.isNotEmpty()) {
             val geometryIds = mutableSetOf<String>()
             val animationIds = mutableSetOf<String>()
@@ -459,11 +604,23 @@ class ResourcePackGenerator {
             )
         }
 
-        // 9. Custom entity client resources (geometry, render controller, entity client json)
+        // 9. Custom entity client resources (prioritizing GeckoLib/Blockbench .geo.json & .animation.json if present!)
+        val geckoMatchedEntities = mutableMapOf<String, String>()
         for (entityName in entityNames) {
             val clean = BedrockIdentifierUtils.sanitizeItemOrBlockName(entityName)
-            val geo = ModelGeometryConverter.generateDefaultEntityGeometry(modId, clean)
-            writeFile(rpDir, "models/entity/$clean.geo.json", geo.bedrockGeoJson, generatedFiles, onFileProcessed)
+            val cleanShort = clean.removeSuffix("_entity").removeSuffix("entity").trim('_')
+            val matchedGeoKey = geckoGeoByBase.keys.firstOrNull { it == clean || it == cleanShort || cleanShort in it || it in cleanShort }
+            val geoId = if (matchedGeoKey != null) {
+                geckoMatchedEntities[clean] = geckoGeoByBase.getValue(matchedGeoKey)
+                geckoGeoByBase.getValue(matchedGeoKey)
+            } else {
+                val geo = ModelGeometryConverter.generateDefaultEntityGeometry(modId, clean)
+                writeFile(rpDir, "models/entity/$clean.geo.json", geo.bedrockGeoJson, generatedFiles, onFileProcessed)
+                geo.geometryIdentifier
+            }
+
+            val matchedAnim = geckoAnimByBase[matchedGeoKey ?: clean]
+                ?: geckoAnimByBase.entries.firstOrNull { it.key == cleanShort || cleanShort in it.key || it.key in cleanShort }?.value
 
             val renderCtrl = JSONObject().apply {
                 put("format_version", "1.8.0")
@@ -477,11 +634,8 @@ class ResourcePackGenerator {
             }
             writeFile(rpDir, "render_controllers/$clean.render_controllers.json", renderCtrl.toString(2), generatedFiles, onFileProcessed)
 
-            val entityTex = if (File(rpDir, "textures/entity/$modId/$clean.png").exists()) {
-                "textures/entity/$modId/$clean"
-            } else {
-                "textures/entity/zombie/zombie"
-            }
+            val entityTex = findCustomEntityTexture(rpDir, modId, clean, cleanShort)
+                ?: "textures/entity/zombie/zombie"
             val clientEntity = JSONObject().apply {
                 put("format_version", "1.10.0")
                 put("minecraft:client_entity", JSONObject().apply {
@@ -489,7 +643,16 @@ class ResourcePackGenerator {
                         put("identifier", "$modId:$clean")
                         put("materials", JSONObject().put("default", "entity_alphatest"))
                         put("textures", JSONObject().put("default", entityTex))
-                        put("geometry", JSONObject().put("default", geo.geometryIdentifier))
+                        put("geometry", JSONObject().put("default", geoId))
+                        if (matchedAnim != null && matchedAnim.controllerId != null) {
+                            val animsMap = JSONObject()
+                            matchedAnim.animationIds.forEachIndexed { idx, animId ->
+                                animsMap.put("anim_$idx", animId)
+                            }
+                            animsMap.put("controller", matchedAnim.controllerId)
+                            put("animations", animsMap)
+                            put("scripts", JSONObject().put("animate", JSONArray().put("controller")))
+                        }
                         put("render_controllers", JSONArray().put("controller.render.$modId.$clean"))
                     })
                 })
@@ -505,6 +668,11 @@ class ResourcePackGenerator {
             itemTextureKeys = itemTextureKeys,
             customBlockGeometries = customGeometries,
             generatedFiles = generatedFiles,
+            blockMaterialTextures = blockMaterialTextures,
+            blockRenderMethods = blockRenderMethods,
+            itemResolvedTexKeys = itemResolvedTexKeys,
+            geckoEntityModels = geckoMatchedEntities,
+            attachablesCount = attachablesCount,
             cemConvertedEntities = cemConverted,
             cemModelCount = jemPaths.size,
             cemWarnings = cemWarnings,
@@ -516,13 +684,61 @@ class ResourcePackGenerator {
         )
     }
 
-    private fun convertLangKeyToBedrock(javaKey: String, modId: String): String {
-        return when {
-            javaKey.startsWith("item.$modId.") -> "item.$modId:${javaKey.removePrefix("item.$modId.")}.name"
-            javaKey.startsWith("block.$modId.") -> "tile.$modId:${javaKey.removePrefix("block.$modId.")}.name"
-            javaKey.startsWith("entity.$modId.") -> "entity.$modId:${javaKey.removePrefix("entity.$modId.")}.name"
-            else -> javaKey
+    private fun findArmorLayerTexture(
+        materialName: String,
+        isLeggings: Boolean,
+        copiedArmorTextures: List<String>,
+    ): String {
+        val layerNum = if (isLeggings) "2" else "1"
+        val cleanMat = materialName.lowercase()
+        val exact = copiedArmorTextures.firstOrNull { tex ->
+            val base = tex.substringAfterLast('/').lowercase()
+            base == "${cleanMat}_layer_$layerNum" || base == "${cleanMat}_$layerNum"
         }
+        if (exact != null) return exact
+
+        val partial = copiedArmorTextures.firstOrNull { tex ->
+            val base = tex.substringAfterLast('/').lowercase()
+            cleanMat in base && (base.endsWith("_$layerNum") || "layer_$layerNum" in base)
+        }
+        if (partial != null) return partial
+
+        return if (isLeggings) "textures/models/armor/iron_2" else "textures/models/armor/iron_1"
+    }
+
+    private fun findCustomEntityTexture(
+        rpDir: File,
+        modId: String,
+        clean: String,
+        cleanShort: String,
+    ): String? {
+        val candidates = listOf(
+            "textures/entity/$modId/$clean.png",
+            "textures/entity/$modId/$cleanShort.png",
+        )
+        candidates.forEach { rel ->
+            if (File(rpDir, rel).exists()) return rel.removeSuffix(".png")
+        }
+        val entityFolder = File(rpDir, "textures/entity/$modId")
+        val fuzzy = entityFolder.listFiles()
+            ?.firstOrNull { it.isFile && (cleanShort in it.nameWithoutExtension || it.nameWithoutExtension in cleanShort) }
+        return fuzzy?.relativeTo(rpDir)?.path?.replace('\\', '/')?.removeSuffix(".png")
+    }
+
+    private fun convertLangKeyToBedrock(
+        javaKey: String,
+        primaryModId: String,
+        namespaces: List<String>,
+    ): String {
+        val allNs = (listOf(primaryModId) + namespaces).distinct()
+        for (ns in allNs) {
+            when {
+                javaKey.startsWith("item.$ns.") -> return "item.$primaryModId:${javaKey.removePrefix("item.$ns.")}.name"
+                javaKey.startsWith("block.$ns.") -> return "tile.$primaryModId:${javaKey.removePrefix("block.$ns.")}.name"
+                javaKey.startsWith("entity.$ns.") -> return "entity.$primaryModId:${javaKey.removePrefix("entity.$ns.")}.name"
+            }
+        }
+        return javaKey
     }
 
     private suspend fun writeFile(

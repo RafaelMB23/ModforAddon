@@ -84,9 +84,7 @@ object SafeZipExtractor {
                             }
                             val relPath = outFile.relativeTo(canonicalRoot).path.replace('\\', '/')
                             extractedPaths.add(relPath)
-                            if (relPath.lowercase().endsWith(".jar") &&
-                                !relPath.startsWith("META-INF/jarjar/", ignoreCase = true)
-                            ) {
+                            if (relPath.lowercase().endsWith(".jar")) {
                                 nestedJars.add(outFile)
                             }
                             onFileExtracted?.invoke(entryCount, relPath)
@@ -104,13 +102,30 @@ object SafeZipExtractor {
         val hasModDescriptors = File(canonicalRoot, "META-INF/mods.toml").exists() ||
             File(canonicalRoot, "META-INF/neoforge.mods.toml").exists() ||
             File(canonicalRoot, "fabric.mod.json").exists() ||
+            File(canonicalRoot, "quilt.mod.json").exists() ||
             File(canonicalRoot, "mcmod.info").exists()
 
-        if (!hasModDescriptors && nestedJars.isNotEmpty()) {
-            val primaryJar = nestedJars.maxByOrNull { it.length() }
+        val rootNestedJars = nestedJars.filter {
+            val rel = it.relativeTo(canonicalRoot).path.replace('\\', '/').lowercase()
+            !rel.startsWith("meta-inf/jarjar/") && !rel.startsWith("meta-inf/jars/")
+        }
+        if (!hasModDescriptors && rootNestedJars.isNotEmpty()) {
+            val primaryJar = rootNestedJars.maxByOrNull { it.length() }
             if (primaryJar != null) {
                 unpackSingleArchive(primaryJar)
             }
+        }
+
+        // Unpack bundled Jar-in-Jar sub-mod resources (META-INF/jars/ or META-INF/jarjar/)
+        // so embedded datapacks/resourcepacks/sub-mods also get converted cleanly.
+        val jarInJars = nestedJars.filter {
+            val rel = it.relativeTo(canonicalRoot).path.replace('\\', '/').lowercase()
+            (rel.startsWith("meta-inf/jars/") || rel.startsWith("meta-inf/jarjar/")) &&
+                !rel.contains("mixinextras") && !rel.contains("gson") && !rel.contains("guava") &&
+                !rel.contains("asm-") && !rel.contains("kotlin-") && !rel.contains("annotations")
+        }.take(12)
+        for (jij in jarInJars) {
+            unpackNestedModResourcesOnly(jij, canonicalRoot) { totalBytes += it }
         }
 
         // Unpack any auxiliary archives (e.g. complementary resourcepack/datapack zips)
@@ -125,5 +140,48 @@ object SafeZipExtractor {
             extractedFiles = extractedPaths,
             nestedModJars = nestedJars,
         )
+    }
+
+    private suspend fun unpackNestedModResourcesOnly(
+        jarFile: File,
+        canonicalRoot: File,
+        onBytes: (Long) -> Unit,
+    ) {
+        val rootPath = canonicalRoot.canonicalPath + File.separator
+        runCatching {
+            ZipInputStream(BufferedInputStream(FileInputStream(jarFile), 16 * 1024)).use { zis ->
+                val buffer = ByteArray(16 * 1024)
+                var entry: ZipEntry? = zis.nextEntry
+                var count = 0
+                while (entry != null && count < 4000) {
+                    currentCoroutineContext().ensureActive()
+                    val rawName = entry.name.replace('\\', '/').trimStart('/')
+                    val lower = rawName.lowercase()
+                    val isUsefulResource = !entry.isDirectory && (
+                        lower.startsWith("assets/") ||
+                            lower.startsWith("data/") ||
+                            lower.endsWith(".class")
+                        )
+                    if (isUsefulResource) {
+                        val outFile = File(canonicalRoot, rawName)
+                        val outCanonical = outFile.canonicalPath
+                        if (outCanonical.startsWith(rootPath) && !outFile.exists()) {
+                            outFile.parentFile?.mkdirs()
+                            outFile.outputStream().use { fos ->
+                                while (true) {
+                                    val len = zis.read(buffer)
+                                    if (len <= 0) break
+                                    onBytes(len.toLong())
+                                    fos.write(buffer, 0, len)
+                                }
+                            }
+                            count++
+                        }
+                    }
+                    zis.closeEntry()
+                    entry = zis.nextEntry
+                }
+            }
+        }
     }
 }

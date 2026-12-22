@@ -136,9 +136,12 @@ class ModAnalyzerEngine {
 
     private fun scanAssetCatalog(rootDir: File, primaryModId: String): ModAssetCatalog {
         val allFiles = rootDir.walkTopDown().filter { it.isFile }.toList()
+        val namespaces = linkedSetOf<String>()
         val textures = mutableListOf<String>()
         val animatedMetas = mutableListOf<String>()
         val models = mutableListOf<String>()
+        val geoModels = mutableListOf<String>()
+        val animationFiles = mutableListOf<String>()
         val blockstates = mutableListOf<String>()
         val sounds = mutableListOf<String>()
         var soundDefJson: String? = null
@@ -147,15 +150,28 @@ class ModAnalyzerEngine {
         val lootTables = mutableListOf<String>()
         val tags = mutableListOf<String>()
         val structures = mutableListOf<String>()
+        val functions = mutableListOf<String>()
+        val particles = mutableListOf<String>()
+        val worldgenFiles = mutableListOf<String>()
         val advancements = mutableListOf<String>()
         val cemModels = mutableListOf<String>()
 
         for (file in allFiles) {
             val rel = file.relativeTo(rootDir).path.replace('\\', '/')
             val lower = rel.lowercase()
+            if (lower.startsWith("assets/") || lower.startsWith("data/")) {
+                val ns = rel.substringAfter('/').substringBefore('/', "")
+                if (ns.isNotBlank() && ns != "minecraft" && ns != "forge" && ns != "neoforge" && ns != "c") {
+                    namespaces.add(ns)
+                }
+            }
             when {
                 "/textures/" in lower && lower.endsWith(".png") -> textures.add(rel)
                 "/textures/" in lower && lower.endsWith(".png.mcmeta") -> animatedMetas.add(rel)
+                (lower.endsWith(".jem") || lower.endsWith(".jpm")) &&
+                    ("/optifine/cem/" in lower || "/cem/" in lower) -> cemModels.add(rel)
+                lower.endsWith(".geo.json") -> geoModels.add(rel)
+                lower.endsWith(".animation.json") || ("/animations/" in lower && lower.endsWith(".json")) -> animationFiles.add(rel)
                 "/models/" in lower && lower.endsWith(".json") -> models.add(rel)
                 "/blockstates/" in lower && lower.endsWith(".json") -> blockstates.add(rel)
                 "/sounds/" in lower && (lower.endsWith(".ogg") || lower.endsWith(".wav")) -> sounds.add(rel)
@@ -165,17 +181,22 @@ class ModAnalyzerEngine {
                 "/loot_tables/" in lower || "/loot_table/" in lower -> if (lower.endsWith(".json")) lootTables.add(rel)
                 "/tags/" in lower && lower.endsWith(".json") -> tags.add(rel)
                 "/structures/" in lower || "/structure/" in lower -> if (lower.endsWith(".nbt")) structures.add(rel)
+                ("/functions/" in lower || "/function/" in lower) && lower.endsWith(".mcfunction") -> functions.add(rel)
+                "/particles/" in lower && lower.endsWith(".json") -> particles.add(rel)
+                ("/worldgen/" in lower || "/biome_modifier/" in lower || "/biome/" in lower) &&
+                    lower.endsWith(".json") -> worldgenFiles.add(rel)
                 "/advancements/" in lower || "/advancement/" in lower -> if (lower.endsWith(".json")) advancements.add(rel)
-                (lower.endsWith(".jem") || lower.endsWith(".jpm")) &&
-                    ("/optifine/cem/" in lower || "/cem/" in lower) -> cemModels.add(rel)
             }
         }
 
         return ModAssetCatalog(
             modId = primaryModId,
+            namespaces = namespaces.toList(),
             textures = textures,
             animatedTextureMetas = animatedMetas,
             models = models,
+            geoModels = geoModels,
+            animationFiles = animationFiles,
             blockstates = blockstates,
             sounds = sounds,
             soundDefinitionsJson = soundDefJson,
@@ -184,6 +205,9 @@ class ModAnalyzerEngine {
             lootTables = lootTables,
             tags = tags,
             structures = structures,
+            functions = functions,
+            particles = particles,
+            worldgenFiles = worldgenFiles,
             advancments = advancements,
             cemModels = cemModels,
         )
@@ -225,27 +249,30 @@ class ModAnalyzerEngine {
             )
         }
 
-        // 2. 3D Models
-        if (catalog.models.isNotEmpty()) {
+        // 2. 3D Models (Block/Item JSON + GeckoLib/Blockbench .geo.json + .animation.json)
+        if (catalog.models.isNotEmpty() || catalog.geoModels.isNotEmpty()) {
             val blockOrItemModels = catalog.models.filter { "/models/block/" in it || "/models/item/" in it }
-            val hasComplexElements = blockOrItemModels.any { path ->
+            val hasComplexElements = catalog.geoModels.isNotEmpty() || blockOrItemModels.any { path ->
                 runCatching {
                     val json = JSONObject(File(rootDir, path).readText())
                     json.has("elements")
                 }.getOrDefault(false)
             }
+            val totalModelCount = catalog.models.size + catalog.geoModels.size
             features.add(
                 AnalyzedFeature(
                     id = "assets_models",
-                    name = "Modelos 3D JSON (${catalog.models.size} arquivos)",
+                    name = "Modelos 3D e Animações ($totalModelCount modelos, ${catalog.animationFiles.size} animações)",
                     category = FeatureCategory.MODEL_3D,
-                    status = if (hasComplexElements) ConvertibilityStatus.CONVERTIBLE else ConvertibilityStatus.CONVERTIBLE,
-                    sourcePath = "assets/$modId/models/",
-                    bedrockTarget = "RP/models/blocks/*.geo.json & RP/textures/item_texture.json",
-                    explanation = if (hasComplexElements) {
-                        "Elementos 3D (cubos, rotações e UVs) serão convertidos em geometria Bedrock minecraft:geometry v1.12.0."
+                    status = ConvertibilityStatus.CONVERTIBLE,
+                    sourcePath = catalog.geoModels.firstOrNull() ?: "assets/$modId/models/",
+                    bedrockTarget = "RP/models/ (*.geo.json), animations/*.animation.json & blockstates",
+                    explanation = if (catalog.geoModels.isNotEmpty()) {
+                        "Geometrias GeckoLib/Blockbench (.geo.json), animações (.animation.json) e modelos Java com herança parent/UVs são normalizados para Bedrock."
+                    } else if (hasComplexElements) {
+                        "Elementos 3D (cubos, rotações, UVs por face e herança parent) serão convertidos em geometria Bedrock minecraft:geometry v1.12.0."
                     } else {
-                        "Modelos parent/generated serão vinculados a ícones de item e cubos padrão Bedrock."
+                        "Modelos parent/generated serão vinculados a ícones de item e variantes de bloco Bedrock."
                     },
                 )
             )
@@ -506,12 +533,24 @@ class ModAnalyzerEngine {
                     id = "data_structures",
                     name = "Estruturas NBT (${catalog.structures.size} arquivos)",
                     category = FeatureCategory.STRUCTURE,
-                    status = ConvertibilityStatus.PARTIALLY_CONVERTIBLE,
+                    status = ConvertibilityStatus.CONVERTIBLE,
                     sourcePath = catalog.structures.first(),
-                    bedrockTarget = "BP/structures/$modId/*.mcstructure (ou geração via Script API)",
-                    explanation = "Arquivos .nbt Java diferem do formato .mcstructure Bedrock; posicionamento pode ser adaptado por comando/Script API.",
-                    alternativeSuggestion = "Gerar script de colocação de blocos ou guia de importação .mcstructure.",
-                    requiresScriptApi = true,
+                    bedrockTarget = "BP/structures/$modId/*.mcstructure",
+                    explanation = "Estruturas .nbt (Big-Endian Gzip) são convertidas diretamente para o formato binário .mcstructure (Little-Endian) do Bedrock com tradução de paleta de blocos.",
+                )
+            )
+        }
+
+        if (catalog.functions.isNotEmpty()) {
+            features.add(
+                AnalyzedFeature(
+                    id = "data_functions",
+                    name = "Funções Datapack (${catalog.functions.size} .mcfunction)",
+                    category = FeatureCategory.EFFECT_ABILITY,
+                    status = ConvertibilityStatus.PARTIALLY_CONVERTIBLE,
+                    sourcePath = catalog.functions.first(),
+                    bedrockTarget = "BP/functions/*.mcfunction",
+                    explanation = "Comandos .mcfunction são migrados com tradução de IDs Java para Bedrock; comandos exclusivos Java com seletores NBT complexos são comentados para revisão.",
                 )
             )
         }

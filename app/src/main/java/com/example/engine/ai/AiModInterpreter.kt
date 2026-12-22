@@ -138,7 +138,8 @@ class AiModInterpreter {
             .filter { it.inferredRole != "LOGIC_HELPER" }
             .take(18)
             .joinToString("\n") { cls ->
-                "- ${cls.className} [papel=${cls.inferredRole}, super=${cls.superClassName.substringAfterLast('.')}, métodos=${cls.methods.take(5).joinToString(",")}]"
+                val hints = if (cls.numericHints.isNotEmpty()) ", const=${cls.numericHints.take(5).joinToString(",")}" else ""
+                "- ${cls.className} [papel=${cls.inferredRole}, super=${cls.superClassName.substringAfterLast('.')}, métodos=${cls.methods.take(5).joinToString(",")}$hints]"
             }
 
         val featureSummary = report.features.joinToString("\n") { feat ->
@@ -148,7 +149,7 @@ class AiModInterpreter {
         val prompt = """
             Analise este mod Minecraft Java para reconstrução no Bedrock Edition:
             Mod: ${report.modName} (id=${report.modId}, loader=${report.loader.displayName}, MC Java=${report.javaMinecraftVersion})
-            Assets: ${report.assetCatalog.textures.size} texturas, ${report.assetCatalog.models.size} modelos, ${report.assetCatalog.recipes.size} receitas, ${report.assetCatalog.sounds.size} sons.
+            Assets: ${report.assetCatalog.textures.size} texturas, ${report.assetCatalog.models.size + report.assetCatalog.geoModels.size} modelos, ${report.assetCatalog.recipes.size} receitas, ${report.assetCatalog.sounds.size} sons, ${report.assetCatalog.structures.size} estruturas, ${report.assetCatalog.functions.size} funções.
             
             Classes Java relevantes detectadas no bytecode:
             ${relevantClasses.ifBlank { "Nenhuma classe Java especializada detectada; mod baseado em dados/assets." }}

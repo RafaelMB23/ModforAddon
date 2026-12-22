@@ -253,6 +253,235 @@ class ModAnalyzerAndConverterTest {
         assertEquals(-4.0, origin.getDouble(2), 0.01)
     }
 
+    @Test
+    fun `blockstate variants, parented models, geckolib, armor attachables, nbt structure, and extended recipes convert cleanly`() = runTest {
+        val modJar = tempFolder.newFile("ultratech-neoforge-1.21.jar")
+        val pngBytes = BedrockIdentifierUtils.generateFallbackPackIconPng()
+        val geckoEntityClass = buildSyntheticClassBytes(
+            thisClass = "com/ultratech/entity/MechaGolemEntity",
+            superClass = "software/bernie/geckolib/animatable/GeoEntity",
+            stringLiteral = "mecha_golem",
+            methodName = "registerControllers",
+        )
+
+        ZipOutputStream(FileOutputStream(modJar)).use { zos ->
+            fun putText(path: String, text: String) {
+                zos.putNextEntry(ZipEntry(path))
+                zos.write(text.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            fun putBytes(path: String, data: ByteArray) {
+                zos.putNextEntry(ZipEntry(path))
+                zos.write(data)
+                zos.closeEntry()
+            }
+
+            putText(
+                "META-INF/neoforge.mods.toml",
+                """
+                modLoader="javafml"
+                [[mods]]
+                modId="ultratech"
+                version="2.0.0"
+                displayName="Ultra Tech"
+                """.trimIndent()
+            )
+            // Textures
+            putBytes("assets/ultratech/textures/block/crusher_front.png", pngBytes)
+            putBytes("assets/ultratech/textures/block/crusher_side.png", pngBytes)
+            putBytes("assets/ultratech/textures/block/crusher_top.png", pngBytes)
+            putBytes("assets/ultratech/textures/item/ruby_helmet.png", pngBytes)
+            putBytes("assets/ultratech/textures/item/ruby_leggings.png", pngBytes)
+            putBytes("assets/ultratech/textures/models/armor/ruby_layer_1.png", pngBytes)
+            putBytes("assets/ultratech/textures/models/armor/ruby_layer_2.png", pngBytes)
+            putBytes("assets/ultratech/textures/entity/mecha_golem.png", pngBytes)
+
+            // Parented orientable block model + blockstate rotations
+            putText(
+                "assets/ultratech/models/block/crusher.json",
+                """
+                {
+                  "parent": "minecraft:block/orientable",
+                  "textures": {
+                    "top": "ultratech:block/crusher_top",
+                    "front": "ultratech:block/crusher_front",
+                    "side": "ultratech:block/crusher_side"
+                  }
+                }
+                """.trimIndent()
+            )
+            putText(
+                "assets/ultratech/blockstates/crusher.json",
+                """
+                {
+                  "variants": {
+                    "facing=north,lit=false": {"model": "ultratech:block/crusher"},
+                    "facing=east,lit=true": {"model": "ultratech:block/crusher", "y": 90},
+                    "facing=south,lit=false": {"model": "ultratech:block/crusher", "y": 180},
+                    "facing=west,lit=false": {"model": "ultratech:block/crusher", "y": 270}
+                  }
+                }
+                """.trimIndent()
+            )
+
+            // Armor item models
+            putText("assets/ultratech/models/item/ruby_helmet.json", """{"parent":"minecraft:item/generated","textures":{"layer0":"ultratech:item/ruby_helmet"}}""")
+            putText("assets/ultratech/models/item/ruby_leggings.json", """{"parent":"minecraft:item/generated","textures":{"layer0":"ultratech:item/ruby_leggings"}}""")
+
+            // GeckoLib legacy 1.10.0 geo + animation
+            putText(
+                "assets/ultratech/geo/mecha_golem.geo.json",
+                """
+                {
+                  "format_version": "1.10.0",
+                  "geometry.mecha_golem": {
+                    "texturewidth": 64,
+                    "textureheight": 64,
+                    "bones": [
+                      {"name": "body", "pivot": [0, 12, 0], "cubes": [{"origin": [-4, 0, -2], "size": [8, 12, 4], "uv": [0, 0]}]}
+                    ]
+                  }
+                }
+                """.trimIndent()
+            )
+            putText(
+                "assets/ultratech/animations/mecha_golem.animation.json",
+                """
+                {
+                  "format_version": "1.8.0",
+                  "animations": {
+                    "idle": {"loop": true, "bones": {"body": {"rotation": {"0.0": {"vector": [0, 0, 0], "easing": "linear"}}}}},
+                    "walk": {"loop": true, "bones": {"body": {"rotation": {"0.0": {"vector": [5, 0, 0], "easing": "easeInOutSine"}}}}}
+                  }
+                }
+                """.trimIndent()
+            )
+
+            // Stonecutting, Smithing, and NeoForge Conditional Recipes
+            putText(
+                "data/ultratech/recipe/cut_crusher.json",
+                """{"type":"minecraft:stonecutting","ingredient":{"item":"minecraft:iron_block"},"result":{"id":"ultratech:crusher","count":1}}"""
+            )
+            putText(
+                "data/ultratech/recipe/upgrade_ruby.json",
+                """{"type":"minecraft:smithing_transform","template":{"item":"minecraft:netherite_upgrade_smithing_template"},"base":{"item":"minecraft:diamond_helmet"},"addition":{"item":"minecraft:emerald"},"result":{"id":"ultratech:ruby_helmet"}}"""
+            )
+            // Complex loot table with alternatives & set_count range
+            putText(
+                "data/ultratech/loot_table/entities/mecha_golem_entity.json",
+                """
+                {
+                  "pools": [
+                    {
+                      "rolls": {"min": 1, "max": 2},
+                      "entries": [
+                        {
+                          "type": "minecraft:alternatives",
+                          "children": [
+                            {"type": "minecraft:item", "name": "minecraft:iron_ingot", "functions": [{"function": "minecraft:set_count", "count": {"min": 1, "max": 3}}]}
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+            // .mcfunction + gzipped Java .nbt structure
+            putText("data/ultratech/function/setup.mcfunction", "give @s minecraft:short_grass 1\nsay hello")
+            putBytes("data/ultratech/structure/shrine.nbt", buildSyntheticJavaStructureNbt())
+            putBytes("com/ultratech/entity/MechaGolemEntity.class", geckoEntityClass)
+        }
+
+        val workspaceRoot = tempFolder.newFolder("workspaces2")
+        val addonsOut = tempFolder.newFolder("addons2")
+        val imported = ImportedFileInfo(
+            id = "test_ultra",
+            displayName = modJar.name,
+            localPath = modJar.absolutePath,
+            sizeBytes = modJar.length(),
+            sha256Short = "fedcba654321",
+            isZipArchive = false,
+        )
+
+        val report = ModAnalyzerEngine().analyze(imported, workspaceRoot) { }
+        assertEquals(ModLoader.NEOFORGE, report.loader)
+        assertEquals(1, report.assetCatalog.geoModels.size)
+        assertEquals(1, report.assetCatalog.structures.size)
+        assertEquals(1, report.assetCatalog.functions.size)
+
+        val result = ConversionPipelineEngine().convert(
+            report = report,
+            config = ConversionConfig(useAiReconstruction = false, enableScriptApi = true),
+            workspacesRootDir = workspaceRoot,
+            addonsOutputDir = addonsOut,
+        ) { }
+
+        assertTrue("Validation errors: ${result.validationReport.issues}", result.validationReport.isValid)
+
+        val bp = File(result.behaviorPackDirPath)
+        val rp = File(result.resourcePackDirPath)
+
+        // Check blockstate traits + permutations + per-face material instances
+        val crusherBlock = JSONObject(File(bp, "blocks/crusher.json").readText()).getJSONObject("minecraft:block")
+        assertTrue(crusherBlock.getJSONObject("description").getJSONObject("traits").has("minecraft:placement_direction"))
+        assertTrue(crusherBlock.getJSONArray("permutations").length() >= 3)
+        val mats = crusherBlock.getJSONObject("components").getJSONObject("minecraft:material_instances")
+        assertEquals("ultratech_crusher_front", mats.getJSONObject("north").getString("texture"))
+        assertEquals("ultratech_crusher_top", mats.getJSONObject("up").getString("texture"))
+
+        // Check armor attachables pairing layer_1 and layer_2
+        val helmAtt = JSONObject(File(rp, "attachables/ruby_helmet.json").readText())
+            .getJSONObject("minecraft:attachable").getJSONObject("description")
+        assertEquals("textures/models/armor/ruby_layer_1", helmAtt.getJSONObject("textures").getString("default"))
+        val legsAtt = JSONObject(File(rp, "attachables/ruby_leggings.json").readText())
+            .getJSONObject("minecraft:attachable").getJSONObject("description")
+        assertEquals("textures/models/armor/ruby_layer_2", legsAtt.getJSONObject("textures").getString("default"))
+
+        // Check GeckoLib normalized geometry + animation + controller
+        val geckoGeo = JSONObject(File(rp, "models/entity/mecha_golem.geo.json").readText())
+        assertEquals("1.12.0", geckoGeo.getString("format_version"))
+        assertTrue(File(rp, "animation_controllers/mecha_golem.animation_controllers.json").exists())
+        assertTrue(File(bp, "spawn_rules/mecha_golem_entity.json").exists())
+
+        // Check recipes & recursive loot table & mcstructure & mcfunction
+        assertTrue(File(bp, "recipes/cut_crusher.json").readText().contains("stonecutter"))
+        assertTrue(File(bp, "recipes/upgrade_ruby.json").readText().contains("minecraft:recipe_smithing_transform"))
+        assertTrue(File(bp, "loot_tables/entities/mecha_golem_entity.json").readText().contains("minecraft:iron_ingot"))
+        val mcstructFile = File(bp, "structures/ultratech/shrine.mcstructure")
+        assertTrue(mcstructFile.exists() && mcstructFile.length() > 32)
+        assertTrue(File(bp, "functions/setup.mcfunction").exists())
+    }
+
+    private fun buildSyntheticJavaStructureNbt(): ByteArray {
+        val rawNbt = ByteArrayOutputStream()
+        val dos = DataOutputStream(rawNbt)
+        // Root TAG_Compound ""
+        dos.writeByte(10); dos.writeUTF("")
+        // size: TAG_List of 3 Ints [2, 1, 2]
+        dos.writeByte(9); dos.writeUTF("size"); dos.writeByte(3); dos.writeInt(3)
+        dos.writeInt(2); dos.writeInt(1); dos.writeInt(2)
+        // palette: TAG_List of 1 Compound { Name: "minecraft:oak_stairs", Properties: { facing: "east" } }
+        dos.writeByte(9); dos.writeUTF("palette"); dos.writeByte(10); dos.writeInt(1)
+        dos.writeByte(8); dos.writeUTF("Name"); dos.writeUTF("minecraft:oak_stairs")
+        dos.writeByte(10); dos.writeUTF("Properties")
+        dos.writeByte(8); dos.writeUTF("facing"); dos.writeUTF("east")
+        dos.writeByte(0) // end Properties
+        dos.writeByte(0) // end palette entry
+        // blocks: TAG_List of 1 Compound { pos: [0, 0, 1], state: 0 }
+        dos.writeByte(9); dos.writeUTF("blocks"); dos.writeByte(10); dos.writeInt(1)
+        dos.writeByte(9); dos.writeUTF("pos"); dos.writeByte(3); dos.writeInt(3)
+        dos.writeInt(0); dos.writeInt(0); dos.writeInt(1)
+        dos.writeByte(3); dos.writeUTF("state"); dos.writeInt(0)
+        dos.writeByte(0) // end block entry
+        dos.writeByte(0) // end root
+        dos.flush()
+
+        val gzOut = ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(gzOut).use { it.write(rawNbt.toByteArray()) }
+        return gzOut.toByteArray()
+    }
+
     private fun buildSyntheticClassBytes(
         thisClass: String,
         superClass: String,

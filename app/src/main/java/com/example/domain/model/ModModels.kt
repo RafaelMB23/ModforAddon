@@ -85,13 +85,17 @@ data class JavaClassSummary(
     val methods: List<String>,
     val fields: List<String>,
     val inferredRole: String,
+    val numericHints: List<String> = emptyList(),
 )
 
 data class ModAssetCatalog(
     val modId: String,
+    val namespaces: List<String> = emptyList(),
     val textures: List<String> = emptyList(),
     val animatedTextureMetas: List<String> = emptyList(),
     val models: List<String> = emptyList(),
+    val geoModels: List<String> = emptyList(),
+    val animationFiles: List<String> = emptyList(),
     val blockstates: List<String> = emptyList(),
     val sounds: List<String> = emptyList(),
     val soundDefinitionsJson: String? = null,
@@ -100,6 +104,9 @@ data class ModAssetCatalog(
     val lootTables: List<String> = emptyList(),
     val tags: List<String> = emptyList(),
     val structures: List<String> = emptyList(),
+    val functions: List<String> = emptyList(),
+    val particles: List<String> = emptyList(),
+    val worldgenFiles: List<String> = emptyList(),
     val advancments: List<String> = emptyList(),
     /** OptiFine/EMF Custom Entity Models (.jem/.jpm) under optifine/cem/. */
     val cemModels: List<String> = emptyList(),

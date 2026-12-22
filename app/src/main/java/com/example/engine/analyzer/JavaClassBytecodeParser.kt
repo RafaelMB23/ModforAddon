@@ -15,6 +15,8 @@ object JavaClassBytecodeParser {
 
     private sealed interface CpEntry {
         data class Utf8(val value: String) : CpEntry
+        data class IntConst(val value: Int) : CpEntry
+        data class FloatConst(val value: Float) : CpEntry
         data class ClassRef(val nameIndex: Int) : CpEntry
         data class StringRef(val stringIndex: Int) : CpEntry
         data class NameAndType(val nameIndex: Int, val descriptorIndex: Int) : CpEntry
@@ -43,17 +45,9 @@ object JavaClassBytecodeParser {
         while (i < cpCount) {
             val tag = dis.readUnsignedByte()
             when (tag) {
-                1 -> { // CONSTANT_Utf8
-                    cp[i] = CpEntry.Utf8(dis.readUTF())
-                }
-                3 -> { // CONSTANT_Integer
-                    dis.readInt()
-                    cp[i] = CpEntry.Other
-                }
-                4 -> { // CONSTANT_Float
-                    dis.readFloat()
-                    cp[i] = CpEntry.Other
-                }
+                1 -> cp[i] = CpEntry.Utf8(dis.readUTF())
+                3 -> cp[i] = CpEntry.IntConst(dis.readInt())
+                4 -> cp[i] = CpEntry.FloatConst(dis.readFloat())
                 5 -> { // CONSTANT_Long (occupies 2 slots)
                     dis.readLong()
                     cp[i] = CpEntry.Other
@@ -64,33 +58,25 @@ object JavaClassBytecodeParser {
                     cp[i] = CpEntry.Other
                     i++
                 }
-                7 -> { // CONSTANT_Class
-                    cp[i] = CpEntry.ClassRef(dis.readUnsignedShort())
-                }
-                8 -> { // CONSTANT_String
-                    cp[i] = CpEntry.StringRef(dis.readUnsignedShort())
-                }
-                9, 10, 11 -> { // Fieldref, Methodref, InterfaceMethodref
-                    cp[i] = CpEntry.MemberRef(dis.readUnsignedShort(), dis.readUnsignedShort())
-                }
-                12 -> { // NameAndType
-                    cp[i] = CpEntry.NameAndType(dis.readUnsignedShort(), dis.readUnsignedShort())
-                }
-                15 -> { // MethodHandle
+                7 -> cp[i] = CpEntry.ClassRef(dis.readUnsignedShort())
+                8 -> cp[i] = CpEntry.StringRef(dis.readUnsignedShort())
+                9, 10, 11 -> cp[i] = CpEntry.MemberRef(dis.readUnsignedShort(), dis.readUnsignedShort())
+                12 -> cp[i] = CpEntry.NameAndType(dis.readUnsignedShort(), dis.readUnsignedShort())
+                15 -> {
                     dis.readUnsignedByte()
                     dis.readUnsignedShort()
                     cp[i] = CpEntry.Other
                 }
-                16 -> { // MethodType
+                16 -> {
                     dis.readUnsignedShort()
                     cp[i] = CpEntry.Other
                 }
-                17, 18 -> { // Dynamic, InvokeDynamic
+                17, 18 -> {
                     dis.readUnsignedShort()
                     dis.readUnsignedShort()
                     cp[i] = CpEntry.Other
                 }
-                19, 20 -> { // Module, Package
+                19, 20 -> {
                     dis.readUnsignedShort()
                     cp[i] = CpEntry.Other
                 }
@@ -170,6 +156,21 @@ object JavaClassBytecodeParser {
             .distinct()
             .take(60)
 
+        val numericHints = buildList {
+            cp.filterIsInstance<CpEntry.IntConst>()
+                .map { it.value }
+                .filter { it in 2..10_000 }
+                .distinct()
+                .take(16)
+                .forEach { add("int:$it") }
+            cp.filterIsInstance<CpEntry.FloatConst>()
+                .map { it.value }
+                .filter { it.isFinite() && it > 0.0f && it <= 500.0f }
+                .distinct()
+                .take(12)
+                .forEach { add("float:${"%.2f".format(it)}") }
+        }
+
         val inferredRole = inferClassRole(
             className = thisClass,
             superClass = superClass,
@@ -187,6 +188,7 @@ object JavaClassBytecodeParser {
             methods = methods,
             fields = fields,
             inferredRole = inferredRole,
+            numericHints = numericHints,
         )
     }
 
@@ -198,24 +200,33 @@ object JavaClassBytecodeParser {
         methods: List<String>,
     ): String {
         val signature = (listOf(className, superClass) + interfaces + referencedTypes).joinToString(" ").lowercase()
+        val superLower = superClass.lowercase()
         val methodText = methods.joinToString(" ").lowercase()
 
         return when {
             "spongepowered.asm.mixin" in signature || ".mixin." in signature -> "MIXIN"
-            "abstractcontainermenu" in signature || "screen" in superClass.lowercase() -> "GUI_MENU"
-            "entityrenderer" in signature || "blockentityrenderer" in signature || "bakedmodel" in signature -> "RENDERER"
+            "abstractcontainermenu" in signature || "screen" in superLower || "handledscreen" in signature -> "GUI_MENU"
+            ("entityrenderer" in signature || "blockentityrenderer" in signature || "bakedmodel" in signature) &&
+                "geckolib" !in signature -> "RENDERER"
             "simplechannel" in signature || "custompacketpayload" in signature || "friendlybytebuf" in signature -> "NETWORK_PACKET"
             "cropblock" in signature || "stemblock" in signature || "bushblock" in signature -> "CROP_BLOCK"
-            "blockentity" in signature || "tileentity" in signature || "energy" in signature -> "MACHINE_BLOCK_ENTITY"
+            "armoritem" in signature || "armormaterial" in signature || "geoarmor" in signature -> "ARMOR"
             "sworditem" in signature || "pickaxeitem" in signature || "axeitem" in signature ||
-                "shovelitem" in signature || "hoeitem" in signature || "bowitem" in signature || "tiereditem" in signature -> "TOOL_WEAPON"
-            "armoritem" in signature || "armormaterial" in signature -> "ARMOR"
+                "shovelitem" in signature || "hoeitem" in signature || "bowitem" in signature ||
+                "crossbowitem" in signature || "tridentitem" in signature || "tiereditem" in signature ||
+                "toolitem" in signature -> "TOOL_WEAPON"
+            "blockentity" in signature || "tileentity" in signature || "energy" in signature ||
+                "geoblock" in signature -> "MACHINE_BLOCK_ENTITY"
             "mobeffect" in signature || "statuseffect" in signature -> "STATUS_EFFECT"
             "enchantment" in signature -> "ENCHANTMENT"
             "pathfindermob" in signature || "monster" in signature || "animal" in signature ||
-                "livingentity" in signature || superClass.endsWith("Mob") || superClass.endsWith("Entity") -> "ENTITY_MOB"
-            "block" in superClass.lowercase() || "blockbehaviour" in signature -> "BLOCK"
-            "item" in superClass.lowercase() || "foodproperties" in signature -> "ITEM"
+                "livingentity" in signature || "geoentity" in signature || "projectile" in signature ||
+                "throwableitemprojectile" in signature ||
+                superClass.endsWith("Mob") || superClass.endsWith("Entity") -> "ENTITY_MOB"
+            "block" in superLower || "blockbehaviour" in signature || "slabblock" in signature ||
+                "stairblock" in signature || "fenceblock" in signature || "doorblock" in signature -> "BLOCK"
+            "item" in superLower || "foodproperties" in signature || "geoitem" in signature ||
+                "bucketitem" in signature -> "ITEM"
             "deferredregister" in signature || "modinitializer" in signature || "register" in methodText -> "MOD_REGISTRY"
             else -> "LOGIC_HELPER"
         }

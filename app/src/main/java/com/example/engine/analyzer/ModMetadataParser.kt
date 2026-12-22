@@ -317,14 +317,18 @@ object ModMetadataParser {
         if (!packMcmeta.exists()) return null
         return runCatching {
             val fmt = JSONObject(packMcmeta.readText()).optJSONObject("pack")?.optInt("pack_format", -1) ?: -1
-            when (fmt) {
-                15 -> "1.20.1"
-                18 -> "1.20.2"
-                22 -> "1.20.3-1.20.4"
-                26 -> "1.20.5-1.20.6"
-                32, 34 -> "1.21+"
-                9 -> "1.19.x"
-                8 -> "1.18.x"
+            when {
+                fmt >= 46 -> "1.21.4+"
+                fmt >= 42 -> "1.21.2-1.21.3"
+                fmt >= 32 -> "1.21.0-1.21.1"
+                fmt >= 26 -> "1.20.5-1.20.6"
+                fmt >= 22 -> "1.20.3-1.20.4"
+                fmt == 18 -> "1.20.2"
+                fmt >= 15 -> "1.20.0-1.20.1"
+                fmt >= 12 -> "1.19.4"
+                fmt >= 9 -> "1.19.x"
+                fmt == 8 -> "1.18.x"
+                fmt in 4..7 -> "1.13-1.17"
                 else -> null
             }
         }.getOrNull()
@@ -338,7 +342,7 @@ object ModMetadataParser {
         if (assetNamespaces.isNotEmpty()) return sanitizeModId(assetNamespaces.first())
 
         val dataNamespaces = File(rootDir, "data").listFiles()
-            ?.filter { it.isDirectory && it.name != "minecraft" && it.name != "forge" && it.name != "c" }
+            ?.filter { it.isDirectory && it.name != "minecraft" && it.name != "forge" && it.name != "c" && it.name != "neoforge" }
             ?.map { it.name }
             .orEmpty()
         if (dataNamespaces.isNotEmpty()) return sanitizeModId(dataNamespaces.first())
@@ -357,9 +361,14 @@ object ModMetadataParser {
         candidates.forEach { rel ->
             if (File(rootDir, rel).exists()) return rel
         }
-        return File(rootDir, "assets/$modId/textures/item").listFiles()
+        val itemTex = File(rootDir, "assets/$modId/textures/item").listFiles()
             ?.firstOrNull { it.isFile && it.extension.equals("png", ignoreCase = true) }
-            ?.relativeTo(rootDir)?.path?.replace('\\', '/')
+            ?: File(rootDir, "assets/$modId/textures/items").listFiles()
+                ?.firstOrNull { it.isFile && it.extension.equals("png", ignoreCase = true) }
+            ?: File(rootDir, "assets").listFiles()
+                ?.firstOrNull { it.isDirectory && it.name != "minecraft" }
+                ?.let { File(it, "textures/item").listFiles()?.firstOrNull { f -> f.extension.equals("png", true) } }
+        return itemTex?.relativeTo(rootDir)?.path?.replace('\\', '/')
     }
 
     fun sanitizeModId(raw: String): String {
