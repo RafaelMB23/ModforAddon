@@ -120,7 +120,7 @@ object AddonValidator {
         val declaredGeos = collectGeometryIdentifiers(rpDir)
 
         // 4. Validate BP items (identifiers + texture refs)
-        bpDir?.let { File(it, "items") }.listFiles()?.filter { it.isFile && it.extension == "json" }?.forEach { itemFile ->
+        bpDir?.let { File(it, "items") }?.listFiles()?.filter { it.isFile && it.extension == "json" }?.forEach { itemFile ->
             runCatching {
                 val root = JSONObject(itemFile.readText()).optJSONObject("minecraft:item") ?: return@runCatching
                 val id = root.optJSONObject("description")?.optString("identifier").orEmpty()
@@ -150,7 +150,7 @@ object AddonValidator {
         }
 
         // 5. Validate BP blocks (identifiers + geometry refs)
-        bpDir?.let { File(it, "blocks") }.listFiles()?.filter { it.isFile && it.extension == "json" }?.forEach { blockFile ->
+        bpDir?.let { File(it, "blocks") }?.listFiles()?.filter { it.isFile && it.extension == "json" }?.forEach { blockFile ->
             runCatching {
                 val root = JSONObject(blockFile.readText()).optJSONObject("minecraft:block") ?: return@runCatching
                 val id = root.optJSONObject("description")?.optString("identifier").orEmpty()
