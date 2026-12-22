@@ -122,6 +122,8 @@ class CemEntityConverterTest {
             "textures/entity/creeper/creeper",
             client.getJSONObject("textures").getString("default")
         )
+        // Vanilla entities must not override the spawn egg colours.
+        assertTrue("spawn_egg must be absent for vanilla entities", !client.has("spawn_egg"))
         val preAnimation = client.getJSONObject("scripts").getJSONArray("pre_animation")
         assertTrue(preAnimation.toString(), "variable.cem_bob" in preAnimation.toString())
         assertTrue(result.files.containsKey("animation_controllers/creeper.animation_controllers.json"))
@@ -156,6 +158,107 @@ class CemEntityConverterTest {
             CemEntityConverter.vanillaEntityTextureDestination("cat_black.png")
         )
         assertNull(CemEntityConverter.vanillaEntityTextureDestination("totally_custom.png"))
+    }
+
+    @Test
+    fun `variant texture is chosen and missing texture falls back to vanilla path`() {
+        val copied = listOf(
+            "textures/entity/cat/cat_black.png",
+            "textures/entity/cat/cat_tabby.png",
+            "textures/entity/cat/cat_tabby_baby.png",
+            "textures/entity/horse/horse_skeleton.png",
+            "textures/entity/horse/horse_white.png",
+        )
+        assertEquals(
+            "textures/entity/cat/cat_tabby.png",
+            CemEntityConverter.chooseCopiedEntityTexture("cat", copied)
+        )
+        assertEquals(
+            "textures/entity/horse/horse_white.png",
+            CemEntityConverter.chooseCopiedEntityTexture("horse", copied)
+        )
+        // horse_skeleton belongs to horse, never to skeleton.
+        assertNull(CemEntityConverter.chooseCopiedEntityTexture("skeleton", copied))
+        // No texture in pack -> reference the real vanilla Bedrock path.
+        val bogged = CemEntityConverter.convert("bogged", creeperJem)!!
+        assertEquals("textures/entity/skeleton/bogged", bogged.texturePath)
+        val cat = CemEntityConverter.convert(
+            "cat", creeperJem,
+            texturePathOverride = "textures/entity/cat/cat_tabby",
+        )!!
+        assertEquals("textures/entity/cat/cat_tabby", cat.texturePath)
+    }
+
+    @Test
+    fun `submodel animations are collected with flipped rotation sign`() {
+        // Fresh Animations style: root flip + offset live in submodel
+        // animations. Missing them left wandering trader upside down and
+        // turtle floating.
+        val traderJem = """
+            {
+              "textureSize": [64, 64],
+              "models": [
+                {
+                  "part": "head", "id": "head", "translate": [0, 0, 0],
+                  "boxes": [{"textureOffset": [0, 0], "coordinates": [-4, -10, -4, 8, 10, 8]}],
+                  "submodels": [
+                    {
+                      "part": "root", "id": "root", "translate": [0, 24, 0],
+                      "boxes": [{"textureOffset": [16, 20], "coordinates": [-4, 0, -3, 8, 12, 6]}],
+                      "animations": [
+                        {"root.rx": "3.14159265", "root.ty": "-12"}
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val result = CemEntityConverter.convert("wandering_trader", traderJem)!!
+        val anim = JSONObject(result.files.getValue("animations/wandering_trader.animation.json"))
+            .getJSONObject("animations").getJSONObject("animation.wandering_trader.cem")
+        val root = anim.getJSONObject("bones").getJSONObject("root")
+        val rotX = root.getJSONArray("rotation").getString(0)
+        assertTrue(rotX, rotX.startsWith("-("))
+        assertTrue(rotX, "57.295" in rotX)
+        // ty=-12 in Java Y-down space becomes +12 in Bedrock position Y.
+        val posY = root.getJSONArray("position").getString(1)
+        assertTrue(posY, posY.startsWith("-("))
+
+        val turtle = CemEntityConverter.convert("turtle", traderJem)!!
+        val turtleAnim = JSONObject(turtle.files.getValue("animations/turtle.animation.json"))
+            .getJSONObject("animations").getJSONObject("animation.turtle.cem")
+        assertTrue(turtleAnim.getJSONObject("bones").has("root"))
+    }
+
+    @Test
+    fun `final validation flags broken texture and spawn egg`() {
+        val result = CemEntityConverter.convert("creeper", creeperJem)!!
+        val entityJson = result.files.getValue("entity/creeper.entity.json")
+        val ok = CemEntityConverter.validateClientEntityReferences(
+            entityJsonText = entityJson,
+            generatedFiles = listOf("textures/entity/creeper/creeper.png"),
+            generatedGeometryIds = setOf("geometry.creeper.cem"),
+            generatedAnimationIds = setOf("animation.creeper.cem"),
+            generatedControllerIds = setOf("controller.animation.creeper.cem"),
+            generatedRenderControllerIds = setOf("controller.render.creeper.cem"),
+        )
+        assertTrue(ok.toString(), ok.isEmpty())
+
+        val broken = entityJson.replace(
+            "textures/entity/creeper/creeper",
+            "textures/entity/creeper/nao_existe",
+        )
+        val warnings = CemEntityConverter.validateClientEntityReferences(
+            entityJsonText = broken,
+            generatedFiles = emptyList(),
+            generatedGeometryIds = emptySet(),
+            generatedAnimationIds = emptySet(),
+            generatedControllerIds = emptySet(),
+            generatedRenderControllerIds = emptySet(),
+        )
+        assertTrue(warnings.toString(), warnings.any { "textura" in it })
+        assertTrue(warnings.toString(), warnings.any { "geometry" in it })
     }
 
     @Test

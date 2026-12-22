@@ -293,6 +293,7 @@ class ResourcePackGenerator {
         // geometry + Molang animations + vanilla client_entity.
         val cemConverted = mutableListOf<String>()
         val cemWarnings = mutableListOf<String>()
+        val cemResults = mutableListOf<CemEntityConverter.CemConversionResult>()
         val jemPaths = report.assetCatalog.cemModels.filter { it.lowercase().endsWith(".jem") }
         val jpmByName = report.assetCatalog.cemModels
             .filter { it.lowercase().endsWith(".jpm") }
@@ -306,11 +307,10 @@ class ResourcePackGenerator {
                 cemWarnings.add("Entidade CEM '$entityName' sem mapeamento Java->Bedrock; pulada.")
                 continue
             }
-            // Texture actually copied for this entity, if any.
-            val copiedTex = generatedFiles.firstOrNull {
-                it.startsWith("textures/entity/") &&
-                    File(it).nameWithoutExtension.equals(entityName, ignoreCase = true)
-            }
+            // Texture actually copied for this entity, if any — including
+            // variant names (cat_tabby, horse_white, ...). Referencing a
+            // file that was not copied renders the mob magenta/black.
+            val copiedTex = CemEntityConverter.chooseCopiedEntityTexture(entityName, generatedFiles)
             val result = CemEntityConverter.convert(
                 entityName = entityName,
                 jemJsonText = jemFile.readText(),
@@ -331,7 +331,53 @@ class ResourcePackGenerator {
                 writeFile(rpDir, relPath, content, generatedFiles, onFileProcessed)
             }
             cemConverted.add(entityName)
+            cemResults.add(result)
             cemWarnings.addAll(result.warnings.map { "[$entityName] $it" })
+        }
+        // Final audit: every reference in the generated client_entities
+        // (geometry/animation/controller/render/texture) must resolve to a
+        // file in the pack or a known vanilla Bedrock texture.
+        if (cemResults.isNotEmpty()) {
+            val geometryIds = mutableSetOf<String>()
+            val animationIds = mutableSetOf<String>()
+            val controllerIds = mutableSetOf<String>()
+            val renderControllerIds = mutableSetOf<String>()
+            for (result in cemResults) {
+                for ((relPath, content) in result.files) {
+                    val json = runCatching { JSONObject(content) }.getOrNull() ?: continue
+                    when {
+                        relPath.startsWith("models/entity/") ->
+                            json.optJSONArray("minecraft:geometry")?.let { arr ->
+                                for (i in 0 until arr.length()) {
+                                    arr.optJSONObject(i)?.optJSONObject("description")
+                                        ?.optString("identifier")?.takeIf { it.isNotBlank() }
+                                        ?.let { geometryIds.add(it) }
+                                }
+                            }
+                        relPath.startsWith("animations/") ->
+                            json.optJSONObject("animations")?.keys()?.forEach { animationIds.add(it) }
+                        relPath.startsWith("animation_controllers/") ->
+                            json.optJSONObject("animation_controllers")?.keys()
+                                ?.forEach { controllerIds.add(it) }
+                        relPath.startsWith("render_controllers/") ->
+                            json.optJSONObject("render_controllers")?.keys()
+                                ?.forEach { renderControllerIds.add(it) }
+                    }
+                }
+            }
+            for (result in cemResults) {
+                val entityJson = result.files["entity/${result.entityName}.entity.json"] ?: continue
+                cemWarnings.addAll(
+                    CemEntityConverter.validateClientEntityReferences(
+                        entityJsonText = entityJson,
+                        generatedFiles = generatedFiles,
+                        generatedGeometryIds = geometryIds,
+                        generatedAnimationIds = animationIds,
+                        generatedControllerIds = controllerIds,
+                        generatedRenderControllerIds = renderControllerIds,
+                    ).map { "Validação final: $it" }
+                )
+            }
         }
         if (jemPaths.isNotEmpty() && cemConverted.isEmpty()) {
             cemWarnings.add(

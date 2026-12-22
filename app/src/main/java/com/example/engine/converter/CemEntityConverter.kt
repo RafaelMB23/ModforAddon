@@ -47,23 +47,35 @@ object CemEntityConverter {
     val ENTITY_MAPPINGS: Map<String, EntityMapping> = buildMap {
         fun e(name: String, tex: String = "textures/entity/$name/$name") =
             put(name, EntityMapping("minecraft:$name", tex))
-        e("creeper"); e("zombie"); e("skeleton"); e("wither_skeleton"); e("stray")
+        e("creeper"); e("zombie"); e("skeleton")
+        e("wither_skeleton", "textures/entity/skeleton/wither_skeleton")
+        e("stray", "textures/entity/skeleton/stray")
         e("husk"); e("drowned"); e("zombie_villager"); e("villager")
         e("cow", "textures/entity/cow/cow_temperate"); e("pig", "textures/entity/pig/pig_temperate")
         e("sheep"); e("chicken", "textures/entity/chicken/chicken_temperate")
-        e("cat", "textures/entity/cat/tabby"); e("ocelot"); e("wolf")
-        e("enderman"); e("spider"); e("cave_spider"); e("slime"); e("magma_cube")
+        e("cat", "textures/entity/cat/cat_tabby"); e("ocelot"); e("wolf")
+        e("enderman"); e("spider"); e("cave_spider"); e("slime")
+        e("magma_cube", "textures/entity/slime/magmacube")
         e("blaze"); e("ghast"); e("witch"); e("evoker"); e("vindicator"); e("pillager")
         e("ravager"); e("warden"); e("allay"); e("axolotl", "textures/entity/axolotl/axolotl_lucy")
-        e("bat"); e("bee"); e("camel"); e("dolphin"); e("donkey"); e("fox")
-        e("frog"); e("goat"); e("guardian"); e("elder_guardian"); e("hoglin"); e("horse")
-        e("llama"); e("mooshroom", "textures/entity/cow/mooshroom_red"); e("mule")
-        e("panda"); e("parrot"); e("phantom"); e("piglin"); e("piglin_brute")
-        e("polar_bear"); e("pufferfish"); e("rabbit"); e("salmon"); e("cod")
-        e("shulker"); e("silverfish"); e("sniffer"); e("snow_golem"); e("squid")
+        e("bat", "textures/entity/bat"); e("bee"); e("camel"); e("dolphin"); e("donkey"); e("fox")
+        e("frog", "textures/entity/frog/frog_temperate"); e("goat")
+        e("guardian", "textures/entity/guardian")
+        e("elder_guardian", "textures/entity/guardian_elder"); e("hoglin")
+        e("horse", "textures/entity/horse/horse_white")
+        e("llama", "textures/entity/llama/llama_creamy")
+        e("mooshroom", "textures/entity/mooshroom/mooshroom_red"); e("mule")
+        e("panda"); e("parrot", "textures/entity/parrot/parrot_red_blue")
+        e("phantom", "textures/entity/phantom"); e("piglin"); e("piglin_brute")
+        e("polar_bear", "textures/entity/polar_bear/polar_bear")
+        e("pufferfish", "textures/entity/fish/pufferfish"); e("rabbit")
+        e("salmon", "textures/entity/fish/salmon"); e("cod", "textures/entity/fish/cod")
+        e("shulker"); e("silverfish", "textures/entity/silverfish"); e("sniffer")
+        e("snow_golem", "textures/entity/snow_golem"); e("squid")
         e("glow_squid"); e("strider"); e("tadpole"); e("turtle"); e("vex")
         e("wandering_trader"); e("wither"); e("zoglin"); e("zombified_piglin")
-        e("armadillo"); e("breeze"); e("bogged"); e("creaking"); e("happy_ghast")
+        e("armadillo", "textures/entity/armadillo/armadillo"); e("breeze")
+        e("bogged", "textures/entity/skeleton/bogged"); e("creaking"); e("happy_ghast")
         e("iron_golem"); e("ender_dragon"); e("endermite"); e("guardian")
         put("zombie_pigman", EntityMapping("minecraft:zombified_piglin", "textures/entity/piglin/zombified_piglin"))
         put("snowman", EntityMapping("minecraft:snow_golem", "textures/entity/snow_golem"))
@@ -97,6 +109,122 @@ object CemEntityConverter {
         return "textures/entity/$entity/$base.png"
     }
 
+    /**
+     * Picks, among the entity textures actually copied into the RP, the one
+     * the client_entity should reference. Variant packs (Fresh Animations)
+     * ship cat_tabby/horse_white/llama_creamy/... instead of a plain
+     * <entity>.png; referencing a file that was not copied renders the mob
+     * magenta/black in Bedrock. Returns an RP-relative path with .png, or
+     * null when the pack has no texture for this entity (caller then falls
+     * back to the vanilla Bedrock path, which the game itself provides).
+     */
+    fun chooseCopiedEntityTexture(entityName: String, copiedFiles: Collection<String>): String? {
+        val entity = entityName.lowercase()
+        val mapping = ENTITY_MAPPINGS[entity] ?: return null
+        val candidates = copiedFiles.filter { path ->
+            if (!path.startsWith("textures/entity/") || !path.endsWith(".png")) return@filter false
+            val file = path.substringAfterLast('/').removeSuffix(".png")
+            val folder = path.removePrefix("textures/entity/").substringBeforeLast('/', "")
+            // Belongs to this entity: in its folder, named after it, or the
+            // exact vanilla destination. horse_skeleton must not match skeleton.
+            folder == entity || file == entity ||
+                (file.startsWith(entity + "_") && folder == entity) ||
+                path == mapping.vanillaTexturePath + ".png"
+        }
+        if (candidates.isEmpty()) return null
+        val excluded = listOf(
+            "_baby", "_eyes", "_angry", "_saddle", "_overlay", "_shooting",
+            "_nectar", "_clothes", "_armor", "_collar",
+        )
+        val usable = candidates.filter { path ->
+            val file = path.substringAfterLast('/').removeSuffix(".png")
+            excluded.none { file.endsWith(it) }
+        }.ifEmpty { candidates }
+        val preferred = listOf(
+            entity, "${entity}_temperate", "${entity}_tabby", "tabby",
+            "${entity}_creamy", "${entity}_white", "${entity}_red_blue",
+            "${entity}_red", "${entity}_lucy", "${entity}_brown",
+        )
+        for (name in preferred) {
+            usable.firstOrNull {
+                it.substringAfterLast('/').removeSuffix(".png") == name
+            }?.let { return it }
+        }
+        // Shortest remaining name is usually the plain/default variant.
+        return usable.minWithOrNull(
+            compareBy<String> { it.substringAfterLast('/').length }.thenBy { it }
+        )
+    }
+
+    /**
+     * Final audit of one generated client_entity: every geometry /
+     * animation / controller / render-controller / texture it references
+     * must exist in the generated pack, or be a known vanilla Bedrock
+     * texture the game provides itself. Returns human-readable warnings
+     * (empty when coherent) for the conversion report.
+     */
+    fun validateClientEntityReferences(
+        entityJsonText: String,
+        generatedFiles: Collection<String>,
+        generatedGeometryIds: Set<String>,
+        generatedAnimationIds: Set<String>,
+        generatedControllerIds: Set<String>,
+        generatedRenderControllerIds: Set<String>,
+    ): List<String> {
+        val warnings = mutableListOf<String>()
+        val desc = runCatching {
+            JSONObject(entityJsonText)
+                .getJSONObject("minecraft:client_entity")
+                .getJSONObject("description")
+        }.getOrNull() ?: return listOf("client_entity inválido (JSON ilegível).")
+        val id = desc.optString("identifier", "?")
+        val vanillaTextures = ENTITY_MAPPINGS.values.map { it.vanillaTexturePath }.toSet()
+
+        desc.optJSONObject("geometry")?.let { geo ->
+            geo.keys().forEach { key ->
+                val ref = geo.optString(key)
+                if (ref.isNotBlank() && ref !in generatedGeometryIds) {
+                    warnings.add("[$id] geometry '$ref' não existe no pacote gerado.")
+                }
+            }
+        }
+        desc.optJSONObject("textures")?.let { tex ->
+            tex.keys().forEach { key ->
+                val ref = tex.optString(key)
+                if (ref.isBlank()) return@forEach
+                val inPack = "$ref.png" in generatedFiles || "$ref.tga" in generatedFiles
+                if (!inPack && ref !in vanillaTextures) {
+                    warnings.add(
+                        "[$id] textura '$ref' não existe no pacote nem é caminho " +
+                            "vanilla conhecido — o mob ficaria magenta/preto."
+                    )
+                }
+            }
+        }
+        desc.optJSONObject("animations")?.let { anims ->
+            anims.keys().forEach { key ->
+                val ref = anims.optString(key)
+                if (ref.isBlank()) return@forEach
+                val known = ref in generatedAnimationIds || ref in generatedControllerIds
+                if (!known) {
+                    warnings.add("[$id] animação/controller '$ref' não existe no pacote gerado.")
+                }
+            }
+        }
+        desc.optJSONArray("render_controllers")?.let { rcs ->
+            for (i in 0 until rcs.length()) {
+                val ref = rcs.optString(i)
+                if (ref.isNotBlank() && ref !in generatedRenderControllerIds) {
+                    warnings.add("[$id] render_controller '$ref' não existe no pacote gerado.")
+                }
+            }
+        }
+        if (desc.has("spawn_egg") && id.startsWith("minecraft:")) {
+            warnings.add("[$id] spawn_egg sobrescreve a cor vanilla do ovo.")
+        }
+        return warnings
+    }
+
     fun convert(
         entityName: String,
         jemJsonText: String,
@@ -117,6 +245,11 @@ object CemEntityConverter {
         val boneNames = linkedSetOf<String>()
         val nameByTarget = mutableMapOf<String, String>() // part/id -> bone name
         var cubeCount = 0
+        // Animation entries gathered from EVERY part/submodel (Fresh
+        // Animations keeps them inside submodels and .jpm files, including
+        // the root flip/offset that orients the model). Processed after all
+        // bones exist so forward references resolve.
+        val rawAnimationEntries = mutableListOf<JSONObject>()
 
         fun uniqueBoneName(raw: String): String {
             var name = raw.replace(Regex("[^A-Za-z0-9_]"), "_").ifBlank { "bone" }
@@ -149,6 +282,12 @@ object CemEntityConverter {
         ) {
             if (depth > 12) return
             val obj = resolveModel(rawObj)
+            for (holder in listOf(rawObj, obj).distinct()) {
+                val arr = holder.optJSONArray("animations") ?: continue
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { rawAnimationEntries.add(it) }
+                }
+            }
             val part = rawObj.optString("part", "").ifBlank { obj.optString("part", "") }
             val id = rawObj.optString("id", "").ifBlank { obj.optString("id", "") }
             val boneName = uniqueBoneName(id.ifBlank { part.ifBlank { "part" } })
@@ -278,9 +417,15 @@ object CemEntityConverter {
                             when (variable) {
                                 "rx", "ry", "rz" -> {
                                     val axis = variable[1].toString()
-                                    // CEM rotations are radians; Bedrock wants degrees.
+                                    // CEM rotations are radians; Bedrock wants
+                                    // degrees. X/Y flip sign with the X/Y axis
+                                    // mirror, same as static bone rotation —
+                                    // without this the root flip that orients
+                                    // Fresh Animations models turns mobs
+                                    // (e.g. wandering trader) upside down.
+                                    val signed = if (axis == "z") "($molang)" else "-($molang)"
                                     channels.getOrPut("rotation") { mutableMapOf() }[axis] =
-                                        "($molang) * 57.29577951"
+                                        "$signed * 57.29577951"
                                 }
                                 "tx", "ty", "tz" -> {
                                     val axis = variable[1].toString()
@@ -307,9 +452,7 @@ object CemEntityConverter {
         }
 
         collectAnimations(root.optJSONArray("animations"))
-        for (i in 0 until models.length()) {
-            models.optJSONObject(i)?.let { collectAnimations(it.optJSONArray("animations")) }
-        }
+        collectAnimations(JSONArray(rawAnimationEntries))
         warnings.addAll(exprWarnings)
 
         val animBones = JSONObject()
@@ -445,13 +588,9 @@ object CemEntityConverter {
                                 }
                             )
                             put("render_controllers", JSONArray().put(renderControllerId))
-                            put(
-                                "spawn_egg",
-                                JSONObject().apply {
-                                    put("base_color", "#4a7c59")
-                                    put("overlay_color", "#222222")
-                                }
-                            )
+                            // No spawn_egg here: these are vanilla entities
+                            // (minecraft:*), so the game keeps each mob's
+                            // vanilla egg colours instead of one fixed colour.
                         }
                     )
                 }
