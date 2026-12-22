@@ -112,14 +112,19 @@ fun ResultScreen(
                 )
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        showMcpackDialog = false
-                        pendingExportPath = result.mcpackBpPath to "Behavior Pack (.mcpack)"
-                        createDocLauncher.launch("${result.modId}_BP.mcpack")
+                if (result.hasBehaviorPack) {
+                    TextButton(
+                        onClick = {
+                            showMcpackDialog = false
+                            pendingExportPath = result.mcpackBpPath to "Behavior Pack (.mcpack)"
+                            createDocLauncher.launch("${result.modId}_BP.mcpack")
+                        }
+                    ) {
+                        Text("Behavior Pack", color = EmeraldBright)
                     }
-                ) {
-                    Text("Behavior Pack", color = EmeraldBright)
+                } else {
+                    // RP-only package (e.g. animation packs): no empty BP.
+                    Text("Só Resource Pack, sem Behavior Pack", color = EmeraldBright)
                 }
             },
             dismissButton = {

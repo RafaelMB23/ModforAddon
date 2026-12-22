@@ -206,7 +206,9 @@ data class ConversionResult(
     val behaviorPackDirPath: String,
     val resourcePackDirPath: String,
     val mcaddonPath: String,
+    /** Empty when the package is Resource-Pack-only (no behavior content). */
     val mcpackBpPath: String,
+    val hasBehaviorPack: Boolean = true,
     val mcpackRpPath: String,
     val convertedComponents: List<AnalyzedFeature>,
     val unconvertedComponents: List<AnalyzedFeature>,

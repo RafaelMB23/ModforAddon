@@ -141,11 +141,26 @@ class ConversionPipelineEngine(
                 )
             }
         }
-        emit(0.84f, "BP/manifest.json", "Behavior Pack concluído", "[BP] ${bpOutput.generatedFiles.size} arquivos gerados.")
+        if (bpOutput.hasContent) {
+            emit(0.84f, "BP/manifest.json", "Behavior Pack concluído", "[BP] ${bpOutput.generatedFiles.size} arquivos gerados.")
+        } else {
+            // Animation/model/texture packs are 100% Resource Pack. An
+            // empty BP (manifest + icon) imports as a useless pack and
+            // does not show in global resources — do not package it.
+            emit(
+                0.84f, "RP/manifest.json", "Só Resource Pack",
+                "[RP] Sem conteúdo de Behavior Pack (sem itens, blocos, receitas, loot, " +
+                    "entidades customizadas ou scripts): o pacote leva só o Resource Pack, " +
+                    "sem Behavior Pack vazio. Modelos, animações e texturas são RP e " +
+                    "aparecem nos recursos globais."
+            )
+        }
 
         // Step 4: Validate generated Add-on
         emit(0.88f, "Validador Bedrock", "Validando JSON, UUIDs, texturas e scripts...", "[VALIDADOR] Executando verificação estrutural...")
-        val validationReport = AddonValidator.validate(bpDir = bpDir, rpDir = rpDir)
+        val validationReport = AddonValidator.validate(
+            bpDir = bpDir.takeIf { bpOutput.hasContent }, rpDir = rpDir,
+        )
         validationReport.issues.forEach { issue ->
             if (issue.severity == com.example.domain.model.ValidationSeverity.ERROR) {
                 errorsLog.add("${issue.filePath}: ${issue.message}")
@@ -165,6 +180,7 @@ class ConversionPipelineEngine(
             bpDir = bpDir,
             rpDir = rpDir,
             outputDir = addonsOutputDir,
+            includeBehaviorPack = bpOutput.hasContent,
         )
 
         // Step 6: Compute honest converted vs unconverted lists and final compatibility score
@@ -220,7 +236,8 @@ class ConversionPipelineEngine(
             behaviorPackDirPath = bpDir.absolutePath,
             resourcePackDirPath = rpDir.absolutePath,
             mcaddonPath = packaged.mcaddonFile.absolutePath,
-            mcpackBpPath = packaged.mcpackBpFile.absolutePath,
+            mcpackBpPath = packaged.mcpackBpFile?.absolutePath.orEmpty(),
+            hasBehaviorPack = packaged.includesBehaviorPack,
             mcpackRpPath = packaged.mcpackRpFile.absolutePath,
             convertedComponents = actuallyConverted,
             unconvertedComponents = actuallyUnconverted,

@@ -12,18 +12,20 @@ object AddonValidator {
     private val UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
     private val IDENTIFIER_REGEX = Regex("^[a-z0-9_.-]+:[a-z0-9_./-]+$")
 
-    fun validate(bpDir: File, rpDir: File): ValidationReport {
+    fun validate(bpDir: File?, rpDir: File): ValidationReport {
         val issues = mutableListOf<ValidationIssue>()
         var checkedFiles = 0
 
         // 1. Validate manifests
-        val bpManifestFile = File(bpDir, "manifest.json")
+        val bpManifestFile = bpDir?.let { File(it, "manifest.json") }
         val rpManifestFile = File(rpDir, "manifest.json")
 
-        val bpHeaderUuid = validateManifest(bpManifestFile, "BP/manifest.json", expectType = "data", issues)
+        val bpHeaderUuid = bpManifestFile?.let {
+            validateManifest(it, "BP/manifest.json", expectType = "data", issues)
+        }
         val rpHeaderUuid = validateManifest(rpManifestFile, "RP/manifest.json", expectType = "resources", issues)
 
-        if (bpManifestFile.exists()) {
+        if (bpDir != null && bpManifestFile != null && bpManifestFile.exists()) {
             runCatching {
                 val bpJson = JSONObject(bpManifestFile.readText())
                 val modules = bpJson.optJSONArray("modules") ?: JSONArray()
@@ -86,12 +88,12 @@ object AddonValidator {
         }
 
         // 2. Validate JSON syntax across all .json files in BP and RP
-        val jsonFiles = (bpDir.walkTopDown().filter { it.isFile && it.extension.equals("json", true) }.toList() +
+        val jsonFiles = ((bpDir?.walkTopDown()?.filter { it.isFile && it.extension.equals("json", true) }?.toList() ?: emptyList()) +
             rpDir.walkTopDown().filter { it.isFile && it.extension.equals("json", true) }.toList())
 
         for (jf in jsonFiles) {
             checkedFiles++
-            val label = if (jf.absolutePath.startsWith(bpDir.absolutePath)) {
+            val label = if (bpDir != null && jf.absolutePath.startsWith(bpDir.absolutePath)) {
                 "BP/${jf.relativeTo(bpDir).path}"
             } else {
                 "RP/${jf.relativeTo(rpDir).path}"
@@ -118,7 +120,7 @@ object AddonValidator {
         val declaredGeos = collectGeometryIdentifiers(rpDir)
 
         // 4. Validate BP items (identifiers + texture refs)
-        File(bpDir, "items").listFiles()?.filter { it.isFile && it.extension == "json" }?.forEach { itemFile ->
+        bpDir?.let { File(it, "items") }.listFiles()?.filter { it.isFile && it.extension == "json" }?.forEach { itemFile ->
             runCatching {
                 val root = JSONObject(itemFile.readText()).optJSONObject("minecraft:item") ?: return@runCatching
                 val id = root.optJSONObject("description")?.optString("identifier").orEmpty()
@@ -148,7 +150,7 @@ object AddonValidator {
         }
 
         // 5. Validate BP blocks (identifiers + geometry refs)
-        File(bpDir, "blocks").listFiles()?.filter { it.isFile && it.extension == "json" }?.forEach { blockFile ->
+        bpDir?.let { File(it, "blocks") }.listFiles()?.filter { it.isFile && it.extension == "json" }?.forEach { blockFile ->
             runCatching {
                 val root = JSONObject(blockFile.readText()).optJSONObject("minecraft:block") ?: return@runCatching
                 val id = root.optJSONObject("description")?.optString("identifier").orEmpty()

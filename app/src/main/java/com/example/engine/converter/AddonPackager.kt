@@ -8,9 +8,11 @@ import java.util.zip.ZipOutputStream
 
 data class PackagedAddonFiles(
     val mcaddonFile: File,
-    val mcpackBpFile: File,
+    /** Null when there is no behavior content: RP-only package. */
+    val mcpackBpFile: File?,
     val mcpackRpFile: File,
     val totalSizeBytes: Long,
+    val includesBehaviorPack: Boolean = true,
 )
 
 object AddonPackager {
@@ -20,6 +22,7 @@ object AddonPackager {
         bpDir: File,
         rpDir: File,
         outputDir: File,
+        includeBehaviorPack: Boolean = true,
     ): PackagedAddonFiles {
         outputDir.mkdirs()
         val safeName = addonBaseName.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_').ifBlank { "bedrock_addon" }
@@ -28,24 +31,28 @@ object AddonPackager {
         val mcpackBpFile = File(outputDir, "${safeName}_BP.mcpack")
         val mcpackRpFile = File(outputDir, "${safeName}_RP.mcpack")
 
-        // .mcaddon contains both Behavior Pack and Resource Pack folders at root
+        // .mcaddon contains the pack folders at root. Without behavior
+        // content (animation/texture packs) it carries only the RP —
+        // an empty BP folder would import as a useless pack.
         zipMultipleFolders(
             targetZip = mcaddonFile,
-            roots = listOf(
-                bpDir to "${safeName}_BP",
-                rpDir to "${safeName}_RP",
-            )
+            roots = if (includeBehaviorPack) {
+                listOf(bpDir to "${safeName}_BP", rpDir to "${safeName}_RP")
+            } else {
+                listOf(rpDir to "${safeName}_RP")
+            }
         )
 
         // Individual .mcpack files have manifest.json at archive root
-        zipFolderContentsAtRoot(bpDir, mcpackBpFile)
+        if (includeBehaviorPack) zipFolderContentsAtRoot(bpDir, mcpackBpFile)
         zipFolderContentsAtRoot(rpDir, mcpackRpFile)
 
         return PackagedAddonFiles(
             mcaddonFile = mcaddonFile,
-            mcpackBpFile = mcpackBpFile,
+            mcpackBpFile = mcpackBpFile.takeIf { includeBehaviorPack },
             mcpackRpFile = mcpackRpFile,
             totalSizeBytes = mcaddonFile.length(),
+            includesBehaviorPack = includeBehaviorPack,
         )
     }
 

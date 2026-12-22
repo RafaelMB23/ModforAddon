@@ -3,7 +3,9 @@ package com.example
 import com.example.domain.model.ConversionConfig
 import com.example.domain.model.ImportedFileInfo
 import com.example.engine.analyzer.ModAnalyzerEngine
+import com.example.engine.converter.AddonPackager
 import com.example.engine.converter.BedrockIdentifierUtils
+import com.example.engine.converter.BehaviorPackOutput
 import com.example.engine.converter.CemEntityConverter
 import com.example.engine.converter.ConversionPipelineEngine
 import kotlinx.coroutines.test.runTest
@@ -424,5 +426,59 @@ class CemEntityConverterTest {
             "textures/entity/cow/cow_temperate_baby.png",
             CemEntityConverter.chooseCopiedEntityTexture("cow", copied, baby = true),
         )
+    }
+
+    @Test
+    fun `empty behavior pack is not packaged rp only`() {
+        val bp = tempFolder.newFolder("bp").apply {
+            File(this, "manifest.json").writeText("{}")
+            File(this, "pack_icon.png").writeBytes(byteArrayOf(1))
+        }
+        val rp = tempFolder.newFolder("rp").apply {
+            File(this, "manifest.json").writeText("{}")
+            File(this, "entity").mkdirs()
+            File(this, "entity/creeper.entity.json").writeText("{}")
+        }
+        val out = tempFolder.newFolder("out")
+
+        val rpOnly = AddonPackager.packageAddon(
+            "freshanimations", bp, rp, out, includeBehaviorPack = false,
+        )
+        assertTrue(!rpOnly.includesBehaviorPack)
+        assertNull(rpOnly.mcpackBpFile)
+        ZipFile(rpOnly.mcaddonFile).use { zf ->
+            val names = zf.entries().toList().map { it.name }
+            assertTrue(names.toString(), names.none { "_BP/" in it })
+            assertTrue(names.any { it.endsWith("_RP/entity/creeper.entity.json") })
+        }
+
+        val both = AddonPackager.packageAddon(
+            "withbp", bp, rp, out, includeBehaviorPack = true,
+        )
+        assertTrue(both.includesBehaviorPack)
+        assertNotNull(both.mcpackBpFile)
+        ZipFile(both.mcaddonFile).use { zf ->
+            val names = zf.entries().toList().map { it.name }
+            assertTrue(names.any { "_BP/manifest.json" in it })
+            assertTrue(names.any { "_RP/manifest.json" in it })
+        }
+    }
+
+    @Test
+    fun `behavior pack content detection`() {
+        fun output(items: Int = 0, scripts: Boolean = false) = BehaviorPackOutput(
+            bpDir = tempFolder.newFolder(),
+            headerUuid = "x",
+            generatedFiles = listOf("manifest.json", "pack_icon.png"),
+            convertedItemsCount = items,
+            convertedBlocksCount = 0,
+            convertedRecipesCount = 0,
+            convertedLootCount = 0,
+            convertedEntitiesCount = 0,
+            scriptGenerated = scripts,
+        )
+        assertTrue(!output().hasContent)
+        assertTrue(output(items = 1).hasContent)
+        assertTrue(output(scripts = true).hasContent)
     }
 }

@@ -18,7 +18,16 @@ data class BehaviorPackOutput(
     val convertedLootCount: Int,
     val convertedEntitiesCount: Int,
     val scriptGenerated: Boolean,
-)
+) {
+    /** False when the conversion produced no behavior content at all
+     *  (e.g. a CEM/EMF animation pack: models/animations/textures are
+     *  all Resource Pack). An empty BP (manifest + icon only) must not
+     *  be packaged — it shows up nowhere useful in the game. */
+    val hasContent: Boolean
+        get() = convertedItemsCount > 0 || convertedBlocksCount > 0 ||
+            convertedRecipesCount > 0 || convertedLootCount > 0 ||
+            convertedEntitiesCount > 0 || scriptGenerated
+}
 
 class BehaviorPackGenerator {
 
