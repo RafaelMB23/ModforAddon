@@ -22,6 +22,10 @@ data class ResourcePackOutput(
     val cemModelCount: Int = 0,
     /** Approximations/skips while converting CEM animations. */
     val cemWarnings: List<String> = emptyList(),
+    /** Models actually converted (adult entities + baby variants). */
+    val cemConvertedModels: Int = 0,
+    /** Human-readable CEM coverage, e.g. "124 de 189 modelos...". */
+    val cemCoverageSummary: String = "",
 )
 
 class ResourcePackGenerator {
@@ -298,19 +302,29 @@ class ResourcePackGenerator {
         val jpmByName = report.assetCatalog.cemModels
             .filter { it.lowercase().endsWith(".jpm") }
             .associateBy { File(it).name.lowercase() }
-        for (jemRel in jemPaths) {
-            currentCoroutineContext().ensureActive()
+        // Classify first: a Fresh Animations pack has ~189 .jem files
+        // but only ~75 adult entities — the rest are baby models, layer
+        // variants and non-entity models. Adults convert first, babies
+        // merge into the adult client_entity (query.is_baby), the rest is
+        // reported by category instead of one "skipped" warning each.
+        val jemByName = jemPaths.associateBy {
+            CemEntityConverter.entityNameFromJemPath(it)
+        }
+        val coverage = CemEntityConverter.coverageOf(jemByName.keys)
+        var cemConvertedModels = 0
+        val adultEntityJson = mutableMapOf<String, String>()
+
+        fun convertOne(
+            modelName: String,
+            entityName: String,
+            variant: String?,
+        ): CemEntityConverter.CemConversionResult? {
+            val jemRel = jemByName[modelName] ?: return null
             val jemFile = File(extractedRoot, jemRel)
-            if (!jemFile.exists()) continue
-            val entityName = CemEntityConverter.entityNameFromJemPath(jemRel)
-            if (entityName !in CemEntityConverter.ENTITY_MAPPINGS) {
-                cemWarnings.add("Entidade CEM '$entityName' sem mapeamento Java->Bedrock; pulada.")
-                continue
-            }
-            // Texture actually copied for this entity, if any — including
-            // variant names (cat_tabby, horse_white, ...). Referencing a
-            // file that was not copied renders the mob magenta/black.
-            val copiedTex = CemEntityConverter.chooseCopiedEntityTexture(entityName, generatedFiles)
+            if (!jemFile.exists()) return null
+            val copiedTex = CemEntityConverter.chooseCopiedEntityTexture(
+                entityName, generatedFiles, baby = variant == "baby",
+            )
             val result = CemEntityConverter.convert(
                 entityName = entityName,
                 jemJsonText = jemFile.readText(),
@@ -322,17 +336,76 @@ class ResourcePackGenerator {
                     }
                 },
                 texturePathOverride = copiedTex?.removeSuffix(".png"),
+                variant = variant,
             )
             if (result == null) {
-                cemWarnings.add("Modelo CEM de '$entityName' não pôde ser convertido (JSON inválido ou sem cubos).")
-                continue
+                cemWarnings.add("Modelo CEM de '$modelName' não pôde ser convertido (JSON inválido ou sem cubos).")
             }
+            return result
+        }
+
+        for (entityName in coverage.entities) {
+            currentCoroutineContext().ensureActive()
+            val result = convertOne(entityName, entityName, null) ?: continue
             for ((relPath, content) in result.files) {
                 writeFile(rpDir, relPath, content, generatedFiles, onFileProcessed)
             }
+            adultEntityJson[entityName] =
+                result.files.getValue("entity/$entityName.entity.json")
             cemConverted.add(entityName)
             cemResults.add(result)
+            cemConvertedModels++
             cemWarnings.addAll(result.warnings.map { "[$entityName] $it" })
+        }
+        for (babyName in coverage.babyVariants) {
+            currentCoroutineContext().ensureActive()
+            val base = CemEntityConverter.classifyCemModel(babyName).baseEntity ?: continue
+            val adultJson = adultEntityJson[base]
+            if (adultJson == null) {
+                cemWarnings.add(
+                    "Modelo de filhote '$babyName' sem modelo adulto de '$base' no pacote; não aplicado."
+                )
+                continue
+            }
+            val result = convertOne(babyName, base, "baby") ?: continue
+            val merged = CemEntityConverter.mergeVariantClientEntity(
+                adultJson,
+                result.files.getValue("entity/$base.entity.json"),
+            )
+            adultEntityJson[base] = merged
+            for ((relPath, content) in result.files) {
+                if (relPath == "entity/$base.entity.json") continue
+                writeFile(rpDir, relPath, content, generatedFiles, onFileProcessed)
+            }
+            writeFile(
+                rpDir, "entity/$base.entity.json", merged,
+                generatedFiles, onFileProcessed,
+            )
+            // Keep the audit pointed at the merged client_entity.
+            cemResults.add(result.copy(files = result.files +
+                ("entity/$base.entity.json" to merged)))
+            cemConvertedModels++
+            cemWarnings.addAll(result.warnings.map { "[$babyName] $it" })
+        }
+        if (coverage.variants.isNotEmpty()) {
+            cemWarnings.add(
+                "${coverage.variants.size} camada(s)/variante(s) CEM da entidade principal " +
+                    "não têm client_entity próprio no Bedrock: " +
+                    coverage.variants.joinToString(", ") + "."
+            )
+        }
+        if (coverage.notApplicable.isNotEmpty()) {
+            cemWarnings.add(
+                "${coverage.notApplicable.size} modelo(s) CEM não aplicáveis ao Bedrock " +
+                    "(jogador, armadura/attachable, projétil ou block entity): " +
+                    coverage.notApplicable.joinToString(", ") + "."
+            )
+        }
+        if (coverage.unknown.isNotEmpty()) {
+            cemWarnings.add(
+                "${coverage.unknown.size} modelo(s) CEM sem mapeamento Java->Bedrock; pulados: " +
+                    coverage.unknown.joinToString(", ") + "."
+            )
         }
         // Final audit: every reference in the generated client_entities
         // (geometry/animation/controller/render/texture) must resolve to a
@@ -435,6 +508,11 @@ class ResourcePackGenerator {
             cemConvertedEntities = cemConverted,
             cemModelCount = jemPaths.size,
             cemWarnings = cemWarnings,
+            cemConvertedModels = cemConvertedModels,
+            cemCoverageSummary = if (jemPaths.isEmpty()) "" else
+                CemEntityConverter.coverageOf(jemPaths.map {
+                    CemEntityConverter.entityNameFromJemPath(it)
+                }).summaryText(),
         )
     }
 

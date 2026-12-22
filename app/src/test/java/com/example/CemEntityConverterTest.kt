@@ -319,4 +319,110 @@ class CemEntityConverterTest {
             assertTrue(names.any { it.endsWith("textures/entity/creeper/creeper.png") })
         }
     }
+
+    @Test
+    fun `classification separates entities babies variants and non applicable`() {
+        fun kind(name: String) = CemEntityConverter.classifyCemModel(name).kind
+        assertEquals(CemEntityConverter.CemModelKind.ENTITY, kind("creeper"))
+        // Entities that used to be skipped for lack of mapping.
+        assertEquals(CemEntityConverter.CemModelKind.ENTITY, kind("trader_llama"))
+        assertEquals(CemEntityConverter.CemModelKind.ENTITY, kind("skeleton_horse"))
+        assertEquals(CemEntityConverter.CemModelKind.ENTITY, kind("tropical_fish"))
+        assertEquals(CemEntityConverter.CemModelKind.ENTITY, kind("illusioner"))
+        assertEquals(CemEntityConverter.CemModelKind.ENTITY, kind("copper_golem"))
+        assertEquals(CemEntityConverter.CemModelKind.BABY_VARIANT, kind("cow_baby"))
+        assertEquals("cow", CemEntityConverter.classifyCemModel("cow_baby").baseEntity)
+        assertEquals(CemEntityConverter.CemModelKind.VARIANT, kind("creeper_charge"))
+        assertEquals(CemEntityConverter.CemModelKind.VARIANT, kind("wolf_collar"))
+        assertEquals(CemEntityConverter.CemModelKind.VARIANT, kind("creeper2"))
+        assertEquals(CemEntityConverter.CemModelKind.NOT_APPLICABLE, kind("player"))
+        assertEquals(CemEntityConverter.CemModelKind.NOT_APPLICABLE, kind("iron_armor"))
+        assertEquals(CemEntityConverter.CemModelKind.NOT_APPLICABLE, kind("elytra"))
+        assertEquals(CemEntityConverter.CemModelKind.NOT_APPLICABLE, kind("arrow"))
+        assertEquals(CemEntityConverter.CemModelKind.UNKNOWN, kind("not_a_real_mob"))
+    }
+
+    @Test
+    fun `coverage counts convertible models honestly`() {
+        val coverage = CemEntityConverter.coverageOf(
+            listOf(
+                "creeper", "cow", "cow_baby", "pig_baby", "trader_llama",
+                "creeper_charge", "player", "iron_armor", "not_a_real_mob",
+            )
+        )
+        assertEquals(9, coverage.total)
+        assertEquals(3, coverage.entities.size)
+        assertEquals(2, coverage.babyVariants.size)
+        assertEquals(5, coverage.convertible)
+        assertEquals(1, coverage.variants.size)
+        assertEquals(2, coverage.notApplicable.size)
+        assertEquals(1, coverage.unknown.size)
+        assertTrue(coverage.summaryText().startsWith("5 de 9 modelos convertíveis"))
+    }
+
+    @Test
+    fun `baby variant merges into adult client entity with is_baby condition`() {
+        val adult = CemEntityConverter.convert("cow", creeperJem)!!
+        val baby = CemEntityConverter.convert(
+            "cow", creeperJem, variant = "baby",
+            texturePathOverride = "textures/entity/cow/cow_temperate_baby",
+        )!!
+        assertTrue(baby.files.containsKey("models/entity/cow_baby.geo.json"))
+        assertTrue(baby.files.containsKey("animations/cow_baby.animation.json"))
+
+        val merged = JSONObject(
+            CemEntityConverter.mergeVariantClientEntity(
+                adult.files.getValue("entity/cow.entity.json"),
+                baby.files.getValue("entity/cow.entity.json"),
+            )
+        ).getJSONObject("minecraft:client_entity").getJSONObject("description")
+
+        assertEquals("minecraft:cow", merged.getString("identifier"))
+        assertEquals("geometry.cow.cem", merged.getJSONObject("geometry").getString("default"))
+        assertEquals("geometry.cow_baby.cem", merged.getJSONObject("geometry").getString("baby"))
+        assertEquals(
+            "textures/entity/cow/cow_temperate_baby",
+            merged.getJSONObject("textures").getString("baby"),
+        )
+        assertTrue(merged.getJSONObject("animations").has("cem_baby"))
+        val animate = merged.getJSONObject("scripts").getJSONArray("animate").toString()
+        assertTrue("cem_controller" in animate && "cem_baby_controller" in animate)
+        val rcs = merged.getJSONArray("render_controllers").toString()
+        assertTrue("!query.is_baby" in rcs && "query.is_baby" in rcs)
+        assertTrue(!merged.has("spawn_egg"))
+
+        // Merged entity still passes the final reference audit.
+        val allFiles = adult.files + baby.files
+        val warnings = CemEntityConverter.validateClientEntityReferences(
+            entityJsonText = JSONObject().put("minecraft:client_entity",
+                JSONObject().put("description", merged)).toString(),
+            generatedFiles = allFiles.keys +
+                listOf("textures/entity/cow/cow_temperate.png", "textures/entity/cow/cow_temperate_baby.png"),
+            generatedGeometryIds = setOf("geometry.cow.cem", "geometry.cow_baby.cem"),
+            generatedAnimationIds = setOf("animation.cow.cem", "animation.cow_baby.cem"),
+            generatedControllerIds = setOf(
+                "controller.animation.cow.cem", "controller.animation.cow_baby.cem",
+            ),
+            generatedRenderControllerIds = setOf(
+                "controller.render.cow.cem", "controller.render.cow_baby.cem",
+            ),
+        )
+        assertTrue(warnings.toString(), warnings.isEmpty())
+    }
+
+    @Test
+    fun `baby texture is preferred for baby geometry`() {
+        val copied = listOf(
+            "textures/entity/cow/cow_temperate.png",
+            "textures/entity/cow/cow_temperate_baby.png",
+        )
+        assertEquals(
+            "textures/entity/cow/cow_temperate.png",
+            CemEntityConverter.chooseCopiedEntityTexture("cow", copied),
+        )
+        assertEquals(
+            "textures/entity/cow/cow_temperate_baby.png",
+            CemEntityConverter.chooseCopiedEntityTexture("cow", copied, baby = true),
+        )
+    }
 }

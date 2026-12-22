@@ -77,6 +77,27 @@ object CemEntityConverter {
         e("armadillo", "textures/entity/armadillo/armadillo"); e("breeze")
         e("bogged", "textures/entity/skeleton/bogged"); e("creaking"); e("happy_ghast")
         e("iron_golem"); e("ender_dragon"); e("endermite"); e("guardian")
+        // Entities present in Fresh Animations / newer Java versions that
+        // also exist in Bedrock (identifiers/texture paths per Mojang
+        // bedrock-samples). Without these they were silently skipped.
+        e("trader_llama", "textures/entity/llama/trader_llama_creamy")
+        e("skeleton_horse", "textures/entity/horse/horse_skeleton")
+        e("zombie_horse", "textures/entity/horse/horse_zombie")
+        e("tropical_fish", "textures/entity/fish/tropical_a")
+        e("illusioner", "textures/entity/illager/illusioner")
+        e("giant", "textures/entity/zombie/zombie")
+        e("armor_stand", "textures/entity/armor_stand")
+        e("copper_golem", "textures/entity/copper_golem/copper_golem")
+        e("nautilus", "textures/entity/nautilus/nautilus")
+        e("zombie_nautilus", "textures/entity/nautilus/zombie_nautilus")
+        e("camel_husk", "textures/entity/camel/camel_husk")
+        e("parched", "textures/entity/skeleton/parched")
+        put("end_crystal", EntityMapping("minecraft:ender_crystal", "textures/entity/endercrystal/endercrystal"))
+        put("dragon", EntityMapping("minecraft:ender_dragon", "textures/entity/enderdragon/dragon"))
+        put("evocation_illager", EntityMapping("minecraft:evoker", "textures/entity/illager/evoker"))
+        put("vindication_illager", EntityMapping("minecraft:vindicator", "textures/entity/illager/vindicator"))
+        put("illusion_illager", EntityMapping("minecraft:illusioner", "textures/entity/illager/illusioner"))
+        put("guardian_elder", EntityMapping("minecraft:elder_guardian", "textures/entity/guardian_elder"))
         put("zombie_pigman", EntityMapping("minecraft:zombified_piglin", "textures/entity/piglin/zombified_piglin"))
         put("snowman", EntityMapping("minecraft:snow_golem", "textures/entity/snow_golem"))
         put("villager_golem", EntityMapping("minecraft:iron_golem", "textures/entity/iron_golem"))
@@ -91,6 +112,162 @@ object CemEntityConverter {
     /** Entity name from a .jem path, e.g. assets/minecraft/optifine/cem/creeper.jem -> creeper. */
     fun entityNameFromJemPath(path: String): String =
         path.substringAfterLast('/').removeSuffix(".jem").removeSuffix(".JEM").lowercase()
+
+    /** What a .jem file in a CEM pack actually is. A pack like Fresh
+     *  Animations ships ~189 .jem files but only ~75 adult entities: the
+     *  rest are baby models (unique models since Java 26.1), layer/variant
+     *  models and non-entity models. Counting them all as "entities
+     *  skipped" understates real coverage. */
+    enum class CemModelKind { ENTITY, BABY_VARIANT, VARIANT, NOT_APPLICABLE, UNKNOWN }
+
+    data class CemClassification(
+        val kind: CemModelKind,
+        /** Base vanilla entity name when kind is ENTITY/BABY_VARIANT/VARIANT. */
+        val baseEntity: String?,
+        val reason: String,
+    )
+
+    /** Models that are not a Bedrock client_entity: player layers, armor /
+     *  attachable layers, projectiles, block entities and misc renderers.
+     *  Generating a client_entity for them would be wrong; armor/elytra
+     *  attachables need item scripts and exact vanilla bone names, so they
+     *  are reported as not applicable instead of converted half-way. */
+    private val NOT_APPLICABLE_MODELS: Map<String, String> = buildMap {
+        listOf("player", "player_slim", "steve", "alex").forEach {
+            put(it, "modelo do jogador; o Bedrock não aceita client_entity vanilla do player via RP")
+        }
+        listOf(
+            "elytra", "shield", "trident", "bow", "crossbow", "spyglass",
+            "leather_armor", "chainmail_armor", "iron_armor", "golden_armor",
+            "diamond_armor", "netherite_armor", "turtle_helmet",
+            "leather_horse_armor", "iron_horse_armor", "golden_horse_armor",
+            "diamond_horse_armor", "netherite_horse_armor", "wolf_armor",
+            "saddle", "horse_saddle", "pig_saddle", "strider_saddle",
+        ).forEach {
+            put(it, "camada de armadura/attachable; exige attachable com scripts do item, não client_entity")
+        }
+        listOf(
+            "arrow", "spectral_arrow", "fireball", "small_fireball",
+            "dragon_fireball", "wither_skull", "shulker_bullet", "llama_spit",
+            "evoker_fangs", "experience_orb", "item", "falling_block",
+            "primed_tnt", "fishing_bobber", "leash_knot", "item_frame",
+            "glow_item_frame", "painting", "lightning_bolt", "potion",
+            "splash_potion", "lingering_potion", "eye_of_ender",
+            "ender_pearl", "snowball", "egg", "firework_rocket", "boat",
+            "chest_boat", "minecart", "chest_minecart", "hopper_minecart",
+            "tnt_minecart", "furnace_minecart", "command_block_minecart",
+            "spawner_minecart",
+        ).forEach {
+            put(it, "projétil/objeto sem client_entity customizável equivalente no Bedrock")
+        }
+        listOf(
+            "chest", "trapped_chest", "ender_chest", "sign", "hanging_sign",
+            "banner", "bed", "skull", "head", "beacon", "conduit", "bell",
+            "book", "enchanting_table", "shulker_box", "decorated_pot",
+        ).forEach {
+            put(it, "block entity; o Bedrock renderiza pelo bloco, não por client_entity")
+        }
+    }
+
+    private val VARIANT_SUFFIXES = listOf(
+        "_charge", "_saddle", "_armor", "_collar", "_wool", "_harness",
+        "_overlay", "_eyes", "_shooting", "_angry", "_nectar", "_clothes",
+        "_sheared", "_wet", "_tame", "_wild", "_sleeping", "_sitting",
+    )
+
+    fun classifyCemModel(rawName: String): CemClassification {
+        val name = rawName.lowercase()
+        if (name in ENTITY_MAPPINGS) {
+            return CemClassification(CemModelKind.ENTITY, name, "entidade vanilla com mapeamento Bedrock")
+        }
+        NOT_APPLICABLE_MODELS[name]?.let {
+            return CemClassification(CemModelKind.NOT_APPLICABLE, null, it)
+        }
+        // Baby models: cow_baby.jem / baby_cow.jem (unique baby models
+        // since Java 26.1). Converted as an alternative geometry/animation
+        // on the adult client_entity, selected by query.is_baby.
+        val babyBase = when {
+            name.endsWith("_baby") -> name.removeSuffix("_baby")
+            name.startsWith("baby_") -> name.removePrefix("baby_")
+            else -> null
+        }
+        if (babyBase != null && babyBase in ENTITY_MAPPINGS) {
+            return CemClassification(
+                CemModelKind.BABY_VARIANT, babyBase,
+                "modelo de filhote de '$babyBase'; entra como geometria alternativa (query.is_baby)",
+            )
+        }
+        // Layer/variant models of a mapped entity (creeper_charge,
+        // wolf_collar, sheep_wool, horse_saddle, randomization creeper2).
+        for (suffix in VARIANT_SUFFIXES) {
+            if (name.endsWith(suffix)) {
+                val base = name.removeSuffix(suffix)
+                if (base in ENTITY_MAPPINGS) {
+                    return CemClassification(
+                        CemModelKind.VARIANT, base,
+                        "camada/variante de '$base'; a entidade principal converte, a camada não tem client_entity próprio",
+                    )
+                }
+                return CemClassification(
+                    CemModelKind.NOT_APPLICABLE, null,
+                    "camada de armadura/attachable; exige attachable com scripts do item, não client_entity",
+                )
+            }
+        }
+        val numbered = name.replace(Regex("_?\\d+$"), "")
+        if (numbered != name && numbered in ENTITY_MAPPINGS) {
+            return CemClassification(
+                CemModelKind.VARIANT, numbered,
+                "variante de randomização de '$numbered'; o Bedrock usa o modelo principal",
+            )
+        }
+        if ("_armor" in name || name.endsWith("_layer_1") || name.endsWith("_layer_2")) {
+            return CemClassification(
+                CemModelKind.NOT_APPLICABLE, null,
+                "camada de armadura/attachable; exige attachable com scripts do item, não client_entity",
+            )
+        }
+        return CemClassification(
+            CemModelKind.UNKNOWN, null,
+            "sem mapeamento Java->Bedrock conhecido",
+        )
+    }
+
+    data class CemCoverage(
+        val total: Int,
+        val entities: List<String>,
+        val babyVariants: List<String>,
+        val variants: List<String>,
+        val notApplicable: List<String>,
+        val unknown: List<String>,
+    ) {
+        /** Models that become Bedrock geometry+animation (adult + baby). */
+        val convertible: Int get() = entities.size + babyVariants.size
+
+        fun summaryText(): String {
+            val parts = mutableListOf(
+                "$convertible de $total modelos convertíveis " +
+                    "(${entities.size} entidades + ${babyVariants.size} filhotes)",
+            )
+            if (variants.isNotEmpty()) parts.add("${variants.size} camadas/variantes da entidade principal")
+            if (notApplicable.isNotEmpty()) parts.add("${notApplicable.size} não aplicáveis ao Bedrock")
+            if (unknown.isNotEmpty()) parts.add("${unknown.size} sem mapeamento")
+            return parts.joinToString("; ") + "."
+        }
+    }
+
+    fun coverageOf(modelNames: Collection<String>): CemCoverage {
+        val byKind = modelNames.map { it.lowercase() }
+            .groupBy { classifyCemModel(it).kind }
+        return CemCoverage(
+            total = modelNames.size,
+            entities = byKind[CemModelKind.ENTITY].orEmpty(),
+            babyVariants = byKind[CemModelKind.BABY_VARIANT].orEmpty(),
+            variants = byKind[CemModelKind.VARIANT].orEmpty(),
+            notApplicable = byKind[CemModelKind.NOT_APPLICABLE].orEmpty(),
+            unknown = byKind[CemModelKind.UNKNOWN].orEmpty(),
+        )
+    }
 
     /**
      * Vanilla Bedrock texture destination (with .png) for an entity texture
@@ -118,7 +295,7 @@ object CemEntityConverter {
      * null when the pack has no texture for this entity (caller then falls
      * back to the vanilla Bedrock path, which the game itself provides).
      */
-    fun chooseCopiedEntityTexture(entityName: String, copiedFiles: Collection<String>): String? {
+    fun chooseCopiedEntityTexture(entityName: String, copiedFiles: Collection<String>, baby: Boolean = false): String? {
         val entity = entityName.lowercase()
         val mapping = ENTITY_MAPPINGS[entity] ?: return null
         val candidates = copiedFiles.filter { path ->
@@ -132,6 +309,18 @@ object CemEntityConverter {
                 path == mapping.vanillaTexturePath + ".png"
         }
         if (candidates.isEmpty()) return null
+        if (baby) {
+            // Baby geometry must use a baby texture when the pack ships
+            // one (cow_temperate_baby.png); otherwise fall back to adult.
+            val babyTex = candidates.filter {
+                it.substringAfterLast('/').removeSuffix(".png").endsWith("_baby")
+            }
+            if (babyTex.isNotEmpty()) {
+                return babyTex.minWithOrNull(
+                    compareBy<String> { it.substringAfterLast('/').length }.thenBy { it }
+                )
+            }
+        }
         val excluded = listOf(
             "_baby", "_eyes", "_angry", "_saddle", "_overlay", "_shooting",
             "_nectar", "_clothes", "_armor", "_collar",
@@ -213,7 +402,14 @@ object CemEntityConverter {
         }
         desc.optJSONArray("render_controllers")?.let { rcs ->
             for (i in 0 until rcs.length()) {
-                val ref = rcs.optString(i)
+                // Entries are either "controller.render.x" or
+                // {"controller.render.x": "query.is_baby"} (baby variant).
+                val entry = rcs.get(i)
+                val ref = when (entry) {
+                    is String -> entry
+                    is JSONObject -> entry.keys().asSequence().firstOrNull().orEmpty()
+                    else -> ""
+                }
                 if (ref.isNotBlank() && ref !in generatedRenderControllerIds) {
                     warnings.add("[$id] render_controller '$ref' não existe no pacote gerado.")
                 }
@@ -225,11 +421,17 @@ object CemEntityConverter {
         return warnings
     }
 
+    /**
+     * @param variant "baby" converts a *_baby.jem as alternative
+     * geometry/animation/texture keys on the adult client_entity
+     * (selected by query.is_baby); merge with [mergeVariantClientEntity].
+     */
     fun convert(
         entityName: String,
         jemJsonText: String,
         jpmResolver: (String) -> String? = { null },
         texturePathOverride: String? = null,
+        variant: String? = null,
     ): CemConversionResult? {
         val mapping = ENTITY_MAPPINGS[entityName.lowercase()] ?: return null
         val root = runCatching { JSONObject(jemJsonText) }.getOrNull() ?: return null
@@ -474,10 +676,13 @@ object CemEntityConverter {
         }
 
         val clean = entityName.lowercase()
-        val geometryId = "geometry.$clean.cem"
-        val animationId = "animation.$clean.cem"
-        val controllerId = "controller.animation.$clean.cem"
-        val renderControllerId = "controller.render.$clean.cem"
+        val stem = if (variant == null) clean else "${clean}_$variant"
+        val key = variant ?: "default"
+        val animKey = if (variant == null) "cem" else "cem_$variant"
+        val geometryId = "geometry.$stem.cem"
+        val animationId = "animation.$stem.cem"
+        val controllerId = "controller.animation.$stem.cem"
+        val renderControllerId = "controller.render.$stem.cem"
         val texturePath = texturePathOverride ?: mapping.vanillaTexturePath
 
         val geometry = JSONObject().apply {
@@ -531,7 +736,7 @@ object CemEntityConverter {
                             JSONObject().put(
                                 "default",
                                 JSONObject().apply {
-                                    put("animations", JSONArray().put("cem"))
+                                    put("animations", JSONArray().put(animKey))
                                     put("blend_transition", 0.0)
                                 }
                             )
@@ -548,9 +753,9 @@ object CemEntityConverter {
                 JSONObject().put(
                     renderControllerId,
                     JSONObject().apply {
-                        put("geometry", "Geometry.default")
+                        put("geometry", "Geometry.$key")
                         put("materials", JSONArray().put(JSONObject().put("*", "Material.default")))
-                        put("textures", JSONArray().put("Texture.default"))
+                        put("textures", JSONArray().put("Texture.$key"))
                     }
                 )
             )
@@ -566,13 +771,13 @@ object CemEntityConverter {
                         JSONObject().apply {
                             put("identifier", mapping.bedrockId)
                             put("materials", JSONObject().put("default", "entity_alphatest"))
-                            put("textures", JSONObject().put("default", texturePath))
-                            put("geometry", JSONObject().put("default", geometryId))
+                            put("textures", JSONObject().put(key, texturePath))
+                            put("geometry", JSONObject().put(key, geometryId))
                             put(
                                 "animations",
                                 JSONObject().apply {
-                                    put("cem", animationId)
-                                    put("cem_controller", controllerId)
+                                    put(animKey, animationId)
+                                    put("${animKey}_controller", controllerId)
                                 }
                             )
                             put(
@@ -584,10 +789,16 @@ object CemEntityConverter {
                                             JSONArray(varAssignments.map { "${it.first} = ${it.second};" })
                                         )
                                     }
-                                    put("animate", JSONArray().put("cem_controller"))
+                                    put("animate", JSONArray().put("${animKey}_controller"))
                                 }
                             )
-                            put("render_controllers", JSONArray().put(renderControllerId))
+                            put(
+                                "render_controllers",
+                                JSONArray().put(
+                                    if (variant == null) renderControllerId
+                                    else JSONObject().put(renderControllerId, "query.is_baby")
+                                )
+                            )
                             // No spawn_egg here: these are vanilla entities
                             // (minecraft:*), so the game keeps each mob's
                             // vanilla egg colours instead of one fixed colour.
@@ -601,10 +812,10 @@ object CemEntityConverter {
             entityName = clean,
             bedrockIdentifier = mapping.bedrockId,
             files = linkedMapOf(
-                "models/entity/$clean.geo.json" to geometry.toString(2),
-                "animations/$clean.animation.json" to animation.toString(2),
-                "animation_controllers/$clean.animation_controllers.json" to controller.toString(2),
-                "render_controllers/$clean.render_controllers.json" to renderController.toString(2),
+                "models/entity/$stem.geo.json" to geometry.toString(2),
+                "animations/$stem.animation.json" to animation.toString(2),
+                "animation_controllers/$stem.animation_controllers.json" to controller.toString(2),
+                "render_controllers/$stem.render_controllers.json" to renderController.toString(2),
                 "entity/$clean.entity.json" to clientEntity.toString(2),
             ),
             texturePath = texturePath,
@@ -612,6 +823,49 @@ object CemEntityConverter {
             animatedBoneCount = boneAnim.size,
             warnings = warnings,
         )
+    }
+
+    /**
+     * Merges a baby-variant client_entity into the adult one: geometry /
+     * textures / animations gain the "baby" keys, both controllers run,
+     * and render controllers become conditional on query.is_baby so the
+     * adult model never renders on a baby (or vice versa).
+     */
+    fun mergeVariantClientEntity(adultJsonText: String, variantJsonText: String): String {
+        val adult = JSONObject(adultJsonText)
+        val variant = JSONObject(variantJsonText)
+        val aDesc = adult.getJSONObject("minecraft:client_entity").getJSONObject("description")
+        val vDesc = variant.getJSONObject("minecraft:client_entity").getJSONObject("description")
+        for (section in listOf("geometry", "textures", "animations")) {
+            val target = aDesc.optJSONObject(section) ?: JSONObject().also { aDesc.put(section, it) }
+            val source = vDesc.optJSONObject(section) ?: continue
+            source.keys().forEach { k -> target.put(k, source.get(k)) }
+        }
+        val aScripts = aDesc.optJSONObject("scripts") ?: JSONObject().also { aDesc.put("scripts", it) }
+        val vScripts = vDesc.optJSONObject("scripts")
+        if (vScripts != null) {
+            for (section in listOf("pre_animation", "animate")) {
+                val target = aScripts.optJSONArray(section) ?: JSONArray().also { aScripts.put(section, it) }
+                val source = vScripts.optJSONArray(section) ?: continue
+                for (i in 0 until source.length()) target.put(source.get(i))
+            }
+        }
+        val renderControllers = JSONArray()
+        val adultRcs = aDesc.optJSONArray("render_controllers")
+        if (adultRcs != null) {
+            for (i in 0 until adultRcs.length()) {
+                val entry = adultRcs.get(i)
+                renderControllers.put(
+                    if (entry is String) JSONObject().put(entry, "!query.is_baby") else entry
+                )
+            }
+        }
+        val variantRcs = vDesc.optJSONArray("render_controllers")
+        if (variantRcs != null) {
+            for (i in 0 until variantRcs.length()) renderControllers.put(variantRcs.get(i))
+        }
+        aDesc.put("render_controllers", renderControllers)
+        return adult.toString(2)
     }
 
     private fun buildFaceUv(box: JSONObject): JSONObject {

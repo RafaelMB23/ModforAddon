@@ -109,7 +109,8 @@ class ConversionPipelineEngine(
         if (rpOutput.cemModelCount > 0) {
             emit(
                 0.55f, "RP/animations/", "Animações CEM/EMF convertidas",
-                "[CEM] ${rpOutput.cemConvertedEntities.size}/${rpOutput.cemModelCount} entidades com modelo+animação Bedrock" +
+                "[CEM] ${rpOutput.cemCoverageSummary} Convertidos de fato: " +
+                    "${rpOutput.cemConvertedModels} modelo(s) em ${rpOutput.cemConvertedEntities.size} entidade(s)" +
                     if (rpOutput.cemConvertedEntities.isNotEmpty())
                         ": ${rpOutput.cemConvertedEntities.joinToString(", ")}." else "."
             )

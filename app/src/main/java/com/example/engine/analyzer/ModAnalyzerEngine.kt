@@ -1,5 +1,6 @@
 package com.example.engine.analyzer
 
+import com.example.engine.converter.CemEntityConverter
 import com.example.domain.model.AnalysisProgress
 import com.example.domain.model.AnalysisReport
 import com.example.domain.model.AnalysisStage
@@ -309,16 +310,37 @@ class ModAnalyzerEngine {
         // 4b. OptiFine/EMF Custom Entity Models (.jem/.jpm) — Fresh Animations etc.
         val cemJemFiles = catalog.cemModels.filter { it.lowercase().endsWith(".jem") }
         if (cemJemFiles.isNotEmpty()) {
+            // Real coverage: of ~189 .jem in Fresh Animations only ~75
+            // are adult entities; babies convert as alternative geometry
+            // (query.is_baby), layers/non-entity models do not apply.
+            val coverage = CemEntityConverter.coverageOf(
+                cemJemFiles.map { CemEntityConverter.entityNameFromJemPath(it) }
+            )
+            val leftOut = buildList {
+                if (coverage.variants.isNotEmpty()) {
+                    add("camadas/variantes: " + coverage.variants.joinToString(", "))
+                }
+                if (coverage.notApplicable.isNotEmpty()) {
+                    add("não aplicáveis ao Bedrock: " + coverage.notApplicable.joinToString(", "))
+                }
+                if (coverage.unknown.isNotEmpty()) {
+                    add("sem mapeamento: " + coverage.unknown.joinToString(", "))
+                }
+            }
             features.add(
                 AnalyzedFeature(
                     id = "assets_cem_animations",
                     name = "Animações de entidades CEM/EMF (${cemJemFiles.size} modelos .jem)",
                     category = FeatureCategory.ENTITY_MOB,
-                    status = ConvertibilityStatus.PARTIALLY_CONVERTIBLE,
+                    status = if (coverage.unknown.isEmpty())
+                        ConvertibilityStatus.CONVERTIBLE
+                    else ConvertibilityStatus.PARTIALLY_CONVERTIBLE,
                     sourcePath = cemJemFiles.first(),
                     bedrockTarget = "RP/models/entity/*.geo.json + RP/animations/*.animation.json + RP/entity/*.entity.json",
-                    explanation = "Modelos .jem/.jpm e expressões de animação EMF serão convertidos para geometria, animações Molang e client_entity vanilla do Bedrock; expressões sem equivalente são aproximadas e relatadas.",
-                    alternativeSuggestion = "Entidades sem mapeamento Java->Bedrock são puladas com aviso no relatório de conversão.",
+                    explanation = "Cobertura: " + coverage.summaryText() +
+                        " Modelos .jem/.jpm e expressões EMF viram geometria, animações Molang e client_entity vanilla; filhotes entram como geometria alternativa (query.is_baby). Expressões sem equivalente são aproximadas e relatadas.",
+                    alternativeSuggestion = if (leftOut.isEmpty()) null else
+                        "Fora da conversão — " + leftOut.joinToString("; ") + ".",
                 )
             )
         }
