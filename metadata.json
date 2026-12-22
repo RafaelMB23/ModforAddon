@@ -1,0 +1,6 @@
+{
+  "name": "Java2Bedrock",
+  "description": "Conversor avançado de mods Minecraft Java (.jar/.zip) para Add-ons Minecraft Bedrock (.mcaddon/.mcpack) com análise estática de bytecode, reconstrução de Behavior/Resource Packs, Script API e assistência de IA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
