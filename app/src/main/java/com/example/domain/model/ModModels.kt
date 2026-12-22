@@ -101,6 +101,8 @@ data class ModAssetCatalog(
     val tags: List<String> = emptyList(),
     val structures: List<String> = emptyList(),
     val advancments: List<String> = emptyList(),
+    /** OptiFine/EMF Custom Entity Models (.jem/.jpm) under optifine/cem/. */
+    val cemModels: List<String> = emptyList(),
     val iconPath: String? = null,
 )
 

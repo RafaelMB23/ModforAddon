@@ -16,6 +16,12 @@ data class ResourcePackOutput(
     val itemTextureKeys: Map<String, String>,
     val customBlockGeometries: Map<String, String>,
     val generatedFiles: List<String>,
+    /** Vanilla entities whose CEM/EMF model+animations were converted. */
+    val cemConvertedEntities: List<String> = emptyList(),
+    /** CEM models present in the source pack (.jem count). */
+    val cemModelCount: Int = 0,
+    /** Approximations/skips while converting CEM animations. */
+    val cemWarnings: List<String> = emptyList(),
 )
 
 class ResourcePackGenerator {
@@ -114,7 +120,10 @@ class ResourcePackGenerator {
                     onFileProcessed("RP/$destRel")
                 }
                 "/textures/entity/" in lower -> {
-                    val destRel = "textures/entity/$modId/$cleanBase.png"
+                    // Known vanilla entities must land on the vanilla path,
+                    // otherwise Bedrock never reads the texture.
+                    val destRel = CemEntityConverter.vanillaEntityTextureDestination(src.name)
+                        ?: "textures/entity/$modId/$cleanBase.png"
                     copyBinary(src, File(rpDir, destRel))
                     generatedFiles.add(destRel)
                     onFileProcessed("RP/$destRel")
@@ -280,6 +289,57 @@ class ResourcePackGenerator {
             onFileProcessed,
         )
 
+        // 8b. OptiFine/EMF Custom Entity Models (.jem/.jpm) -> Bedrock
+        // geometry + Molang animations + vanilla client_entity.
+        val cemConverted = mutableListOf<String>()
+        val cemWarnings = mutableListOf<String>()
+        val jemPaths = report.assetCatalog.cemModels.filter { it.lowercase().endsWith(".jem") }
+        val jpmByName = report.assetCatalog.cemModels
+            .filter { it.lowercase().endsWith(".jpm") }
+            .associateBy { File(it).name.lowercase() }
+        for (jemRel in jemPaths) {
+            currentCoroutineContext().ensureActive()
+            val jemFile = File(extractedRoot, jemRel)
+            if (!jemFile.exists()) continue
+            val entityName = CemEntityConverter.entityNameFromJemPath(jemRel)
+            if (entityName !in CemEntityConverter.ENTITY_MAPPINGS) {
+                cemWarnings.add("Entidade CEM '$entityName' sem mapeamento Java->Bedrock; pulada.")
+                continue
+            }
+            // Texture actually copied for this entity, if any.
+            val copiedTex = generatedFiles.firstOrNull {
+                it.startsWith("textures/entity/") &&
+                    File(it).nameWithoutExtension.equals(entityName, ignoreCase = true)
+            }
+            val result = CemEntityConverter.convert(
+                entityName = entityName,
+                jemJsonText = jemFile.readText(),
+                jpmResolver = { ref ->
+                    val refName = ref.substringAfterLast('/').lowercase()
+                        .let { if (it.endsWith(".jpm")) it else "$it.jpm" }
+                    jpmByName[refName]?.let { rel ->
+                        File(extractedRoot, rel).takeIf { it.exists() }?.readText()
+                    }
+                },
+                texturePathOverride = copiedTex?.removeSuffix(".png"),
+            )
+            if (result == null) {
+                cemWarnings.add("Modelo CEM de '$entityName' não pôde ser convertido (JSON inválido ou sem cubos).")
+                continue
+            }
+            for ((relPath, content) in result.files) {
+                writeFile(rpDir, relPath, content, generatedFiles, onFileProcessed)
+            }
+            cemConverted.add(entityName)
+            cemWarnings.addAll(result.warnings.map { "[$entityName] $it" })
+        }
+        if (jemPaths.isNotEmpty() && cemConverted.isEmpty()) {
+            cemWarnings.add(
+                "ATENÇÃO: ${jemPaths.size} modelo(s) CEM/EMF encontrados, mas NENHUMA entidade foi " +
+                    "convertida — as animações NÃO funcionarão no Bedrock. Verifique os avisos acima."
+            )
+        }
+
         // 9. Custom entity client resources (geometry, render controller, entity client json)
         for (entityName in entityNames) {
             val clean = BedrockIdentifierUtils.sanitizeItemOrBlockName(entityName)
@@ -326,6 +386,9 @@ class ResourcePackGenerator {
             itemTextureKeys = itemTextureKeys,
             customBlockGeometries = customGeometries,
             generatedFiles = generatedFiles,
+            cemConvertedEntities = cemConverted,
+            cemModelCount = jemPaths.size,
+            cemWarnings = cemWarnings,
         )
     }
 

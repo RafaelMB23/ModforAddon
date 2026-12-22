@@ -147,6 +147,7 @@ class ModAnalyzerEngine {
         val tags = mutableListOf<String>()
         val structures = mutableListOf<String>()
         val advancements = mutableListOf<String>()
+        val cemModels = mutableListOf<String>()
 
         for (file in allFiles) {
             val rel = file.relativeTo(rootDir).path.replace('\\', '/')
@@ -164,6 +165,8 @@ class ModAnalyzerEngine {
                 "/tags/" in lower && lower.endsWith(".json") -> tags.add(rel)
                 "/structures/" in lower || "/structure/" in lower -> if (lower.endsWith(".nbt")) structures.add(rel)
                 "/advancements/" in lower || "/advancement/" in lower -> if (lower.endsWith(".json")) advancements.add(rel)
+                (lower.endsWith(".jem") || lower.endsWith(".jpm")) &&
+                    ("/optifine/cem/" in lower || "/cem/" in lower) -> cemModels.add(rel)
             }
         }
 
@@ -181,6 +184,7 @@ class ModAnalyzerEngine {
             tags = tags,
             structures = structures,
             advancments = advancements,
+            cemModels = cemModels,
         )
     }
 
@@ -298,6 +302,23 @@ class ModAnalyzerEngine {
                     sourcePath = "data/$modId/loot_tables/",
                     bedrockTarget = "BP/loot_tables/*.json",
                     explanation = "Drops de blocos e entidades são convertidos para o formato de pools/entries do Bedrock.",
+                )
+            )
+        }
+
+        // 4b. OptiFine/EMF Custom Entity Models (.jem/.jpm) — Fresh Animations etc.
+        val cemJemFiles = catalog.cemModels.filter { it.lowercase().endsWith(".jem") }
+        if (cemJemFiles.isNotEmpty()) {
+            features.add(
+                AnalyzedFeature(
+                    id = "assets_cem_animations",
+                    name = "Animações de entidades CEM/EMF (${cemJemFiles.size} modelos .jem)",
+                    category = FeatureCategory.ENTITY_MOB,
+                    status = ConvertibilityStatus.PARTIALLY_CONVERTIBLE,
+                    sourcePath = cemJemFiles.first(),
+                    bedrockTarget = "RP/models/entity/*.geo.json + RP/animations/*.animation.json + RP/entity/*.entity.json",
+                    explanation = "Modelos .jem/.jpm e expressões de animação EMF serão convertidos para geometria, animações Molang e client_entity vanilla do Bedrock; expressões sem equivalente são aproximadas e relatadas.",
+                    alternativeSuggestion = "Entidades sem mapeamento Java->Bedrock são puladas com aviso no relatório de conversão.",
                 )
             )
         }

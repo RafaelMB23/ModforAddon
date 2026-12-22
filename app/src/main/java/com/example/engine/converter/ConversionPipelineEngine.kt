@@ -106,6 +106,18 @@ class ConversionPipelineEngine(
             }
         }
         emit(0.54f, "RP/manifest.json", "Resource Pack concluído", "[RP] ${rpOutput.generatedFiles.size} arquivos gerados.")
+        if (rpOutput.cemModelCount > 0) {
+            emit(
+                0.55f, "RP/animations/", "Animações CEM/EMF convertidas",
+                "[CEM] ${rpOutput.cemConvertedEntities.size}/${rpOutput.cemModelCount} entidades com modelo+animação Bedrock" +
+                    if (rpOutput.cemConvertedEntities.isNotEmpty())
+                        ": ${rpOutput.cemConvertedEntities.joinToString(", ")}." else "."
+            )
+            rpOutput.cemWarnings.forEach { warning ->
+                errorsLog.add("CEM: $warning")
+                emit(0.55f, "RP/animations/", "Aviso de conversão CEM", "[CEM] $warning")
+            }
+        }
 
         // Step 3: Generate Behavior Pack
         emit(0.58f, "BP/manifest.json", "Gerando Behavior Pack e Script API...", "[BP] Construindo itens, blocos, receitas e scripts...")
@@ -169,7 +181,7 @@ class ConversionPipelineEngine(
                 FeatureCategory.ITEM, FeatureCategory.TOOL_WEAPON, FeatureCategory.ARMOR -> bpOutput.convertedItemsCount > 0
                 FeatureCategory.BLOCK -> bpOutput.convertedBlocksCount > 0
                 FeatureCategory.CROP_FARMING -> bpOutput.convertedBlocksCount > 0 && bpOutput.scriptGenerated
-                FeatureCategory.ENTITY_MOB -> bpOutput.convertedEntitiesCount > 0
+                FeatureCategory.ENTITY_MOB -> bpOutput.convertedEntitiesCount > 0 || rpOutput.cemConvertedEntities.isNotEmpty()
                 FeatureCategory.EFFECT_ABILITY, FeatureCategory.MACHINE_MECHANISM, FeatureCategory.MINING_SYSTEM -> bpOutput.scriptGenerated
                 FeatureCategory.STRUCTURE, FeatureCategory.GUI_RENDERING, FeatureCategory.NETWORKING_MIXIN -> {
                     feature.status != ConvertibilityStatus.INCOMPATIBLE && bpOutput.scriptGenerated
